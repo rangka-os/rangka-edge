@@ -438,6 +438,11 @@ func writeJob(path string, j Job) error {
 
 // Handler serves /v1/health, /v1/print and /v1/jobs/<job_id>.
 func (s *Service) Handler(version, device string) http.Handler {
+	return s.Mux(version, device)
+}
+
+// Mux is Handler as a *http.ServeMux, so `serve` can add the reference data endpoints behind the same gate.
+func (s *Service) Mux(version, device string) *http.ServeMux {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/v1/health", func(w http.ResponseWriter, r *http.Request) {
 		if !s.gate(w, r, http.MethodGet) {
@@ -486,6 +491,11 @@ func (s *Service) Handler(version, device string) http.Handler {
 		reply(w, 200, map[string]any{"job_id": j.JobID, "state": j.State, "attempts": j.Attempts, "error": j.Error})
 	})
 	return mux
+}
+
+// Gate is gate for other endpoints served next to the print endpoint (same origins and token).
+func (s *Service) Gate(w http.ResponseWriter, r *http.Request, method string) bool {
+	return s.gate(w, r, method)
 }
 
 // gate applies CORS (allowed origins only, private network access preflight), the method and the print token.

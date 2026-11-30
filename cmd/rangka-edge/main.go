@@ -24,6 +24,7 @@ import (
 	"github.com/rangka-os/rangka-edge/internal/edgesync"
 	"github.com/rangka-os/rangka-edge/internal/edgesync/kernelstub"
 	"github.com/rangka-os/rangka-edge/internal/queue"
+	"github.com/rangka-os/rangka-edge/internal/refdata"
 	"github.com/rangka-os/rangka-edge/internal/runner"
 )
 
@@ -37,7 +38,8 @@ Usage:
   rangka-edge enqueue --kind <kind> [--key <key>] [--actor <a>] [--occurred-at <RFC3339>] --payload <json|->
   rangka-edge status [--json]
   rangka-edge flush                 push the queue once
-  rangka-edge run                   push the queue until stopped (SIGINT, SIGTERM)
+  rangka-edge run                   push the queue and pull reference data until stopped (SIGINT, SIGTERM)
+  rangka-edge pull                  pull the device config and reference data once
   rangka-edge dev-kernel [--addr 127.0.0.1:8787] --code <code>   stub kernel for manual tests
   rangka-edge print [--printer tcp://host:9100|file:/path] [--layout receipt|kitchen] [--cols 48|32]
                     [--station <name>] [--outlet-name <name>] [--copy] [--drawer] [--job <id>] [--preview] <job.json|->
@@ -74,7 +76,7 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	case "devices":
 		fmt.Fprintln(stderr, "rangka-edge devices: not implemented yet")
 		return 1
-	case "register", "enqueue", "status", "flush", "run", "dev-kernel", "print", "printer-sim", "serve":
+	case "register", "enqueue", "status", "flush", "run", "pull", "dev-kernel", "print", "printer-sim", "serve":
 	default:
 		fmt.Fprintf(stderr, "unknown command %q\n\n%s", cmd, usageText)
 		return 2
@@ -96,6 +98,8 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		do = c.flush()
 	case "run":
 		do = c.run()
+	case "pull":
+		do = c.pull()
 	case "dev-kernel":
 		do = c.devKernel()
 	case "print":
@@ -305,6 +309,8 @@ type statusOut struct {
 	OldestPendingAt string     `json:"oldest_pending_at,omitempty"`
 	LastSeq         int64      `json:"last_seq"`
 	DeadItems       []deadJSON `json:"dead_items"`
+	LastPullAt      string     `json:"last_pull_at,omitempty"`
+	PullError       string     `json:"pull_error,omitempty"`
 }
 
 func (c *cli) status() func([]string) int {
@@ -324,6 +330,16 @@ func (c *cli) status() func([]string) int {
 		for _, it := range q.DeadItems() {
 			out.DeadItems = append(out.DeadItems, deadJSON{it.Key, it.Code, it.Message})
 		}
+		if dir, err := dataDir(*c.dirFlag); err == nil {
+			if ref, err := refdata.Open(dir); err == nil {
+				if rs, err := ref.State(); err == nil {
+					if !rs.PulledAt.IsZero() {
+						out.LastPullAt = rs.PulledAt.UTC().Format(time.RFC3339)
+					}
+					out.PullError = rs.LastError
+				}
+			}
+		}
 		if *asJSON {
 			b, _ := json.Marshal(out)
 			fmt.Fprintln(c.stdout, string(b))
@@ -335,6 +351,14 @@ func (c *cli) status() func([]string) int {
 		}
 		fmt.Fprintf(c.stdout, "device:  %s\nkernel:  %s\noutlet:  %s\npending: %d\ndead:    %d\ndone:    %d\noldest pending: %s\nlast seq: %d\n",
 			out.DeviceID, out.Kernel, out.Outlet, out.Pending, out.Dead, out.Done, oldest, out.LastSeq)
+		lastPull := "never"
+		if out.LastPullAt != "" {
+			lastPull = out.LastPullAt
+		}
+		fmt.Fprintf(c.stdout, "last pull: %s\n", lastPull)
+		if out.PullError != "" {
+			fmt.Fprintf(c.stdout, "pull error: %s\n", out.PullError)
+		}
 		for _, di := range out.DeadItems {
 			fmt.Fprintf(c.stdout, "dead: %s %s %s\n", di.Key, di.Code, di.Message)
 		}
@@ -371,7 +395,7 @@ func (c *cli) flush() func([]string) int {
 
 func (c *cli) run() func([]string) int {
 	return func([]string) int {
-		_, d, q, err := c.open()
+		dir, d, q, err := c.open()
 		if err != nil {
 			return c.fail("%v", err)
 		}
@@ -380,6 +404,9 @@ func (c *cli) run() func([]string) int {
 		defer stop()
 		logf := func(f string, a ...any) { fmt.Fprintf(c.stderr, time.Now().Format(time.RFC3339)+" "+f+"\n", a...) }
 		fmt.Fprintf(c.stderr, "running as %s against %s\n", d.DeviceID, d.Kernel)
+		if err := startPull(ctx, dir, d, logf); err != nil {
+			return c.fail("%v", err)
+		}
 		err = newRunner(d, q, logf).Run(ctx)
 		if err == nil || errors.Is(err, context.Canceled) {
 			return 0

@@ -35,6 +35,11 @@ type Stub struct {
 	failCode  int
 	dropN     int
 	pushCalls int
+
+	data         map[string]map[string]any // set -> name -> row
+	dataFailN    int
+	dataFailCode int
+	dataCalls    int
 }
 
 func New() *Stub {
@@ -88,6 +93,8 @@ func (s *Stub) Handler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("POST "+edgesync.BasePath+"/register", s.register)
 	mux.HandleFunc("POST "+edgesync.BasePath+"/events", s.events)
+	mux.HandleFunc("GET "+edgesync.BasePath+"/config", s.config)
+	mux.HandleFunc("GET "+edgesync.BasePath+"/data/{set}", s.dataSet)
 	return mux
 }
 
