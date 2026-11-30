@@ -37,7 +37,7 @@ movement in a warehouse, or check-in at a clinic.
 | `internal/printsvc` | The local print endpoint of `serve`: durable spool, print worker, `/v1/print` with token and CORS |
 | `internal/escpos` | ESC/POS builder (80 mm = 48 columns, 58 mm = 32) and a decoder that shows a job as the paper reads |
 | `internal/printdoc` | Layouts: `receipt` (same order and words as module pos's `pos_receipt` print format) and `kitchen` (no prices, big item lines) |
-| `internal/transport` | Generic hardware transports; printers today: `tcp://host[:9100]` and `file:/dev/...` |
+| `internal/transport` | Generic hardware transports; printers today: `tcp://host[:9100]` and `file:/dev/...` (a serial or Bluetooth device file must answer an ESC/POS status query before and after each job, so a printer that is off fails the job instead of "printing" into the OS buffer; `?status=0` for a printer that never answers) |
 | `internal/runner` | Pushes the queue to the kernel with backoff (device connectors come later) |
 | `internal/queue` | Durable local queue with idempotency keys |
 | `internal/edgesync` | The `edge-sync/v1` client and types, plus `kernelstub`, a fake kernel for tests |
