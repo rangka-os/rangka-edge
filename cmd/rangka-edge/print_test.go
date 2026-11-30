@@ -52,7 +52,7 @@ func TestCLIPrintQueuesEvents(t *testing.T) {
 		t.Fatalf("print: %d %q %q", c, out, e)
 	}
 	b, _ := os.ReadFile(paper)
-	if txt := escpos.Decode(b); !strings.Contains(txt, "Total                                  Rp 30.000") || !strings.HasSuffix(txt, "[LACI]\n") {
+	if txt := escpos.Decode(b); !strings.Contains(txt, "TOTAL                                  Rp 30.000") || !strings.HasSuffix(txt, "[LACI]\n") {
 		t.Fatalf("paper: %q", txt)
 	}
 	ln, _ := net.Listen("tcp", "127.0.0.1:0")

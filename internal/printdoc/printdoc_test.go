@@ -28,7 +28,7 @@ func TestReceipt80mm(t *testing.T) {
 		"Tahu goreng original\n  2 x Rp 15.000                        Rp 30.000\nTahu isi sayur\n",
 		"  1,5 x Rp 20.000 (-10%)               Rp 27.000\n",
 		"Subtotal                               Rp 57.000\n", "Diskon nota                            -Rp 2.000\n",
-		"Total                                  Rp 55.000\n", "Tunai                                  Rp 40.000\n",
+		"TOTAL                                  Rp 55.000\n", "Tunai                                  Rp 40.000\n",
 		"QRIS INV-7781                          Rp 15.000\n", "LUNAS\n", "Terima kasih\n", "[POTONG]\n",
 	} {
 		if !strings.Contains(got, want) {
