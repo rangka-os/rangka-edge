@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
 	"testing"
 
 	"github.com/rangka-os/rangka-edge/internal/edgesync"
@@ -206,5 +207,33 @@ func TestLocalEndpoints(t *testing.T) {
 		if code, _ := get(bad); code != 404 {
 			t.Fatalf("%s: %d, want 404", bad, code)
 		}
+	}
+}
+
+// QA finding 1: `pull` next to `serve` writes the same files at once; every write must finish whole.
+func TestConcurrentPullsNeverTearAFile(t *testing.T) {
+	_, _, c := paired(t)
+	dir := t.TempDir()
+	errs := make(chan error, 8)
+	for i := 0; i < 8; i++ {
+		go func() {
+			s, _ := Open(dir) // separate stores: separate processes share only the files
+			_, err := s.Pull(context.Background(), c)
+			errs <- err
+		}()
+	}
+	for i := 0; i < 8; i++ {
+		if err := <-errs; err != nil {
+			t.Fatalf("concurrent pull: %v", err)
+		}
+	}
+	s, _ := Open(dir)
+	if got := rate(t, s, "BRG-0001"); got != 38000 {
+		t.Fatalf("rate %v", got)
+	}
+	left, _ := filepath.Glob(filepath.Join(dir, "refdata", "*", "*.tmp"))
+	more, _ := filepath.Glob(filepath.Join(dir, "refdata", "*.tmp"))
+	if len(left)+len(more) != 0 {
+		t.Fatalf("temporary files left: %v %v", left, more)
 	}
 }

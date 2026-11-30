@@ -257,13 +257,20 @@ func (s *Store) writeJSON(path string, v any) error {
 	return s.writeRaw(path, b)
 }
 
-// writeRaw writes path atomically: temp file, fsync, rename, fsync of the directory (best effort).
+// writeRaw writes path atomically: a temporary file of its own (so a `pull` next to `serve` never shares one), fsync,
+// rename, fsync of the directory (best effort). Two processes writing the same set both finish; the last rename wins.
 func (s *Store) writeRaw(path string, b []byte) error {
-	tmp := path + ".tmp"
-	f, err := os.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o600)
+	f, err := os.CreateTemp(filepath.Dir(path), filepath.Base(path)+".*.tmp")
 	if err != nil {
 		return err
 	}
+	tmp := f.Name()
+	ok := false
+	defer func() {
+		if !ok {
+			os.Remove(tmp)
+		}
+	}()
 	if _, err := f.Write(b); err != nil {
 		f.Close()
 		return err
@@ -278,6 +285,7 @@ func (s *Store) writeRaw(path string, b []byte) error {
 	if err := os.Rename(tmp, path); err != nil {
 		return err
 	}
+	ok = true
 	if d, err := os.Open(filepath.Dir(path)); err == nil {
 		_ = d.Sync()
 		d.Close()
