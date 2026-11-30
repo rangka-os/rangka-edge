@@ -263,7 +263,8 @@ func (s *Service) next(ctx context.Context) bool {
 		j.State = "done"
 		s.move(path, "done", j)
 		s.logf("printed %s %s (%s)", j.Layout, j.Name, j.JobID)
-	case j.Attempts >= limit(j):
+	case j.Attempts >= limit(j) || errors.Is(err, transport.ErrMayHavePrinted):
+		// a receipt that may be on paper is not sent again on its own: the cashier checks and reprints a copy
 		j.State = "failed"
 		s.move(path, "failed", j)
 		s.logf("gave up %s after %d tries: %v", j.JobID, j.Attempts, err)

@@ -7,6 +7,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
@@ -159,5 +160,73 @@ func TestFilePrinterStatusParam(t *testing.T) {
 	}
 	if b, _ := os.ReadFile(f); string(b) != "abc" {
 		t.Fatalf("file = %q", b)
+	}
+}
+
+// fakeAnswers answers the first n status queries (status 0x12, paper paper) and then nothing: a printer that went off
+// or out of range while the receipt was going out.
+func fakeAnswers(t *testing.T, n int, paper byte) net.Conn {
+	t.Helper()
+	a, b := net.Pipe()
+	go func() {
+		buf := make([]byte, 1)
+		var q []byte
+		for {
+			if _, err := b.Read(buf); err != nil {
+				return
+			}
+			q = append(q, buf[0])
+			if len(q) >= 3 && q[len(q)-3] == 0x10 && q[len(q)-2] == 0x04 {
+				which := q[len(q)-1]
+				q = q[:0]
+				if n == 0 {
+					continue
+				}
+				n--
+				ans := byte(0x12)
+				if which == 4 {
+					ans = paper
+				}
+				if _, err := b.Write([]byte{ans}); err != nil {
+					return
+				}
+			}
+		}
+	}()
+	t.Cleanup(func() { a.Close(); b.Close() })
+	return a
+}
+
+func TestPrintChecked(t *testing.T) {
+	ctx := context.Background()
+	job := []byte("\x1b@struk\n")
+	if err := PrintChecked(ctx, fakeAnswers(t, 3, 0x12), job, time.Second); err != nil {
+		t.Fatalf("a printer that answers: %v", err)
+	}
+	// paper near end (bits 2, 3) still prints
+	if err := PrintChecked(ctx, fakeAnswers(t, 3, 0x1e), job, time.Second); err != nil {
+		t.Fatalf("paper near end: %v", err)
+	}
+	// answered before, silent after the job: it may be on paper
+	err := PrintChecked(ctx, fakeAnswers(t, 2, 0x12), job, 200*time.Millisecond)
+	if !errors.Is(err, ErrMayHavePrinted) || !strings.Contains(err.Error(), "check the paper") {
+		t.Fatalf("silent after the job: %v", err)
+	}
+	// silent from the start: never printed, a plain no answer
+	if err := PrintChecked(ctx, fakeAnswers(t, 0, 0x12), job, 200*time.Millisecond); !errors.Is(err, ErrNoAnswer) || errors.Is(err, ErrMayHavePrinted) {
+		t.Fatalf("silent from the start: %v", err)
+	}
+}
+
+func TestStatusOffValues(t *testing.T) {
+	for _, v := range []string{"0", "false", "OFF", "no"} {
+		p, _ := OpenPrinter("file:/dev/cu.x?status=" + v)
+		if p.(*filePrinter).status {
+			t.Errorf("status=%s keeps the check on", v)
+		}
+	}
+	p, _ := OpenPrinter("file:/dev/cu.x?status=1")
+	if !p.(*filePrinter).status {
+		t.Error("status=1 turns the check off")
 	}
 }

@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
@@ -28,6 +29,7 @@ type fakePrinters struct {
 	mu   sync.Mutex
 	got  map[string][]string
 	down map[string]bool
+	errs map[string]error // an address that fails with this error
 }
 
 type fakePrinter struct {
@@ -40,6 +42,9 @@ func (p fakePrinter) Print(_ context.Context, b []byte) error {
 	defer p.f.mu.Unlock()
 	if p.f.down[p.addr] {
 		return errors.New("printer offline")
+	}
+	if err := p.f.errs[p.addr]; err != nil {
+		return err
 	}
 	p.f.got[p.addr] = append(p.f.got[p.addr], escpos.Decode(b))
 	return nil
@@ -311,5 +316,22 @@ func TestDoneNotReprinted(t *testing.T) {
 	drain(s)
 	if f.count("tcp://kasir") != 1 {
 		t.Fatalf("reprinted: %d", f.count("tcp://kasir"))
+	}
+}
+
+// A printer that stopped answering after the receipt went out may have printed it: the job is not sent again on its
+// own (no second receipt and no second drawer kick); it fails at once for the cashier to check the paper.
+func TestMayHavePrintedNotRetried(t *testing.T) {
+	f := &fakePrinters{got: map[string][]string{}, down: map[string]bool{},
+		errs: map[string]error{"tcp://kasir": fmt.Errorf("printer x: %w", transport.ErrMayHavePrinted)}}
+	s, evs := newSvc(t, t.TempDir(), f)
+	s.Submit(req("r-9", "receipt"))
+	drain(s)
+	j, _ := s.Lookup("r-9")
+	if j.State != "failed" || j.Attempts != 1 || !strings.Contains(j.Error, "check the paper") {
+		t.Fatalf("job: %+v", j)
+	}
+	if len(*evs) != 1 || (*evs)[0].Kind != "print.failed" {
+		t.Fatalf("events: %+v", *evs)
 	}
 }

@@ -23,7 +23,8 @@ type Printer interface {
 //     listen on);
 //   - file:/dev/usb/lp0, file:///dev/cu.usbserial-1  a USB or serial printer the OS exposes as a device file, or any
 //     file (tests, archiving the bytes). On a character device the printer must answer a status query before and
-//     after the job; ?status=0 turns that off for a printer that never answers.
+//     after the job; ?status=0 (or false, off, no) turns that off for a printer that never answers. A path with a
+//     literal '?' writes it as %3F.
 func OpenPrinter(addr string) (Printer, error) {
 	u, err := url.Parse(addr)
 	if err != nil || u.Scheme == "" {
@@ -47,7 +48,7 @@ func OpenPrinter(addr string) (Printer, error) {
 		if p == "" {
 			return nil, fmt.Errorf("printer %q: no path", addr)
 		}
-		return &filePrinter{path: p, status: u.Query().Get("status") != "0", timeout: 3 * time.Second}, nil
+		return &filePrinter{path: p, status: !off(u.Query().Get("status")), timeout: 3 * time.Second}, nil
 	}
 	return nil, fmt.Errorf("printer %q: unknown scheme %q (tcp, file)", addr, u.Scheme)
 }
@@ -131,19 +132,40 @@ func (p *filePrinter) printChecked(ctx context.Context, job []byte) error {
 		return fmt.Errorf("printer %s: %w", p.path, err)
 	}
 	defer f.Close()
-	if err := Ready(ctx, f, p.timeout); err != nil {
-		return fmt.Errorf("printer %s: %w", p.path, err)
+	// raw mode through the raw conn: f.Fd() would switch the file to blocking mode, and Close could no longer end a
+	// read that waits for an answer that never comes
+	if rc, err := f.SyscallConn(); err == nil {
+		var terr error
+		if cerr := rc.Control(func(fd uintptr) { terr = rawTTY(fd) }); cerr == nil && terr != nil {
+			return fmt.Errorf("printer %s: raw mode: %w", p.path, terr)
+		}
 	}
-	if _, err := f.Write(job); err != nil {
+	if err := PrintChecked(ctx, f, job, p.timeout); err != nil {
 		return fmt.Errorf("printer %s: %w", p.path, err)
-	}
-	// still there after the bytes went out: a link that dropped or a printer switched off during the write does not
-	// answer (a real-time query is answered at once, so this proves the link, not the paper)
-	if _, err := query(ctx, f, dleEOT1, p.timeout); err != nil {
-		return fmt.Errorf("printer %s: no answer after the receipt (link dropped or printer off mid-print): %w", p.path, err)
 	}
 	return nil
 }
+
+// PrintChecked sends a job over a two-way printer link: Ready first, the job, then one more status query. A printer
+// that stops answering after the bytes went out fails with ErrMayHavePrinted: the receipt may be on paper, so the
+// caller must not send it again on its own (a second receipt), only on the cashier's say, as a copy.
+func PrintChecked(ctx context.Context, rw io.ReadWriter, job []byte, timeout time.Duration) error {
+	if err := Ready(ctx, rw, timeout); err != nil {
+		return err
+	}
+	if _, err := rw.Write(job); err != nil {
+		return fmt.Errorf("%w: %v", ErrMayHavePrinted, err)
+	}
+	// still there after the bytes went out: a link that dropped or a printer switched off during the write does not
+	// answer (a real-time query is answered at once, so this proves the link, not the paper)
+	if _, err := query(ctx, rw, dleEOT1, timeout); err != nil {
+		return fmt.Errorf("%w: %v", ErrMayHavePrinted, err)
+	}
+	return nil
+}
+
+// ErrMayHavePrinted is a link that failed during or after the job: part or all of the receipt may be on paper.
+var ErrMayHavePrinted = errors.New("printer stopped answering during the receipt; it may have printed, check the paper before printing a copy")
 
 // ESC/POS real-time status queries (DLE EOT n).
 var (
@@ -213,6 +235,15 @@ func query(ctx context.Context, rw io.ReadWriter, q []byte, timeout time.Duratio
 	}
 	// a reader blocked on the device ends when the caller closes it
 	return 0, ErrNoAnswer
+}
+
+// off reports a query value that turns a check off: 0, false, off or no (any case).
+func off(v string) bool {
+	switch strings.ToLower(strings.TrimSpace(v)) {
+	case "0", "false", "off", "no":
+		return true
+	}
+	return false
 }
 
 // IsAddr reports whether s looks like a printer address OpenPrinter takes.
