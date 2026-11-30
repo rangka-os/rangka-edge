@@ -152,12 +152,15 @@ func TestKitchenOptionsAndTable(t *testing.T) {
 func TestReceiptLinesAddUpToSubtotal(t *testing.T) {
 	j, err := ParseJob([]byte(`{"doc": {"name": "S-2", "date": "2026-12-01", "docstatus": 1,
 	 "options": [{"line": "A", "label": "Oat milk", "price_delta": 5000}, {"line": "A", "label": "Less sugar", "price_delta": 0},
-	             {"line": "B", "label": "Extra shot", "price_delta": 6000}],
+	             {"line": "B", "label": "Extra shot", "price_delta": 6000}, {"line": "C", "label": "Vanilla", "price_delta": 4000}],
 	 "items": [
 	  {"line_key": "A", "description": "Es Kopi Susu Gula Aren", "qty": 2, "rate": 28000, "option_delta": 5000, "amount": 56000},
 	  {"line_key": "B", "description": "Americano", "qty": 3, "rate": 26000, "discount_pct": 10, "amount": 70200},
-	  {"description": "Air mineral", "qty": 1, "rate": 5000, "amount": 5000}],
-	 "subtotal": 131200, "grand_total": 131200, "payments": [{"method": "cash", "amount": 131200}]}}`))
+	  {"description": "Air mineral", "qty": 1, "rate": 5000, "amount": 5000},
+	  {"description": "Croissant", "qty": 3, "rate": 27000, "promo_name": "Hemat 10%", "promo_discount": 8100, "amount": 72900},
+	  {"line_key": "C", "description": "Latte", "qty": 1.5, "rate": 31000, "option_delta": 4000, "discount_pct": 12.5,
+	   "promo_name": "Happy hour", "promo_discount": 6975, "amount": 33713}],
+	 "subtotal": 237813, "grand_total": 237813, "payments": [{"method": "cash", "amount": 237813}]}}`))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -165,6 +168,7 @@ func TestReceiptLinesAddUpToSubtotal(t *testing.T) {
 	for _, want := range []string{
 		"Es Kopi Susu Gula Aren\n  2 x Rp 23.000        Rp 46.000\n  + Oat milk (2x)      Rp 10.000\n  + Less sugar\n",
 		"Americano\n  3 x Rp 20.000        Rp 60.000\n  + Extra shot (3x)    Rp 18.000\n  Diskon 10%           -Rp 7.800\n",
+		"Croissant\n  3 x Rp 27.000        Rp 81.000\n  Promo Hemat 10%      -Rp 8.100\n",
 	} {
 		if !strings.Contains(got, want) {
 			t.Errorf("receipt lacks %q\n%s", want, got)
@@ -184,7 +188,7 @@ func TestReceiptLinesAddUpToSubtotal(t *testing.T) {
 		}
 		sum += n
 	}
-	if sum != 131200 {
-		t.Fatalf("line amounts add to %d, subtotal is 131200\n%s", sum, got)
+	if sum != 237813 {
+		t.Fatalf("line amounts add to %d, subtotal is 237813\n%s", sum, got)
 	}
 }

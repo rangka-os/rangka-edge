@@ -144,35 +144,40 @@ func Receipt(j Job, cols int) []byte {
 			}
 		}
 		gift := truthy(row["is_gift"])
-		base := Rupiah(qty * (rate - extra))
 		if gift {
-			base = "Gratis"
-		}
-		b.Pair("  "+Number(qty)+" x "+Rupiah(rate-extra), base) // the note goes to the kitchen ticket, as in pos_receipt
-		for _, o := range los {
-			label := str(o["label"])
-			if label == "" {
-				label = str(o["option"])
+			b.Pair("  "+Number(qty)+" x "+Rupiah(rate-extra), "Gratis")
+			for _, o := range los {
+				b.Line("  + " + optLabel(o))
 			}
-			v := num(o["price_delta"])
-			if v == 0 || gift {
+			continue
+		}
+		// rows rounded to the rupiah as printed; the discount row takes what is left so the line's rows add up to its
+		// amount exactly (amount is net of the line discount and the promo; subtotal is the sum of amounts)
+		baseAmt := math.Round(qty * (rate - extra))
+		b.Pair("  "+Number(qty)+" x "+Rupiah(rate-extra), Rupiah(baseAmt)) // the note goes to the kitchen ticket
+		printed := baseAmt
+		for _, o := range los {
+			label, v := optLabel(o), num(o["price_delta"])
+			if v == 0 {
 				b.Line("  + " + label)
 				continue
 			}
 			if qty != 1 {
 				label += " (" + Number(qty) + "x)"
 			}
-			b.Pair("  + "+label, Rupiah(v*qty))
+			b.Pair("  + "+label, Rupiah(math.Round(v*qty)))
+			printed += math.Round(v * qty)
 		}
-		if off := qty*rate - num(row["amount"]); !gift && math.Round(off) != 0 {
+		promo := math.Round(num(row["promo_discount"]))
+		if off := math.Round(num(row["amount"])) - printed + promo; off != 0 {
 			label := "  Diskon"
 			if p := num(row["discount_pct"]); p != 0 {
 				label += " " + Number(p) + "%"
 			}
-			b.Pair(label, Rupiah(-off))
+			b.Pair(label, Rupiah(off))
 		}
-		if v := num(row["promo_discount"]); v != 0 {
-			b.Pair("  Promo "+str(row["promo_name"]), "-"+Rupiah(v))
+		if promo != 0 {
+			b.Pair("  Promo "+str(row["promo_name"]), "-"+Rupiah(promo))
 		}
 	}
 	b.Rule('-')
@@ -265,6 +270,14 @@ func Receipt(j Job, cols int) []byte {
 		b.OpenDrawer()
 	}
 	return b.Bytes()
+}
+
+// optLabel is an option's name on paper: its label, else its record name.
+func optLabel(o map[string]any) string {
+	if l := str(o["label"]); l != "" {
+		return l
+	}
+	return str(o["option"])
 }
 
 // tableLine prints the table and the order type ("Meja  A3 (Makan di sini)"), or the order type alone under label
