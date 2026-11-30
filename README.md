@@ -109,6 +109,26 @@ curl -s -H "Authorization: Bearer $(cat "$RANGKA_EDGE_DIR/print-token")" -d @job
   (`<dir>/printers.json` with `printers`, `layouts`, `origins`, `cols`, plus the flags), never in `.rk` files.
 - Open for Dede (0045): the screen talking to localhost versus the kernel relaying print jobs through edge-sync.
 
+## Reference data (pull)
+`rangka-edge pull` (once), `run` and `serve` (at start, then every `sync.pull_interval_s` of the kernel's config,
+60 s by default) copy the device's reference data (contract 0058 §7): `GET /api/v1/edge/config` with `If-None-Match`
+(an unchanged config is a 304) and every set it names from `GET /api/v1/edge/data/<set>` page by page. The copy lives
+in `<dir>/refdata/` (`config.json`, `sets/<set>.json`, `state.json`), each file written to a temporary name, fsynced
+and renamed. A set is swapped only after its last page arrived, so a line cut mid-pull keeps the whole previous copy and
+the time of the last complete pull; a set the config no longer names is dropped; a failed pull is tried again after
+2 s doubling up to the interval; a revoked device stops pulling. `status` shows `last pull` and the last error.
+`serve` also answers, behind the print endpoint's origin and token check, `GET /v1/refdata` (`{config, state}`) and
+`GET /v1/refdata/<set>` (`{set, pulled_at, items: [{name, row}]}`, 404 `data_not_pulled` before a complete pull), so a
+screen on the same PC reads the last complete pull while the kernel is out of reach. The data is read-only at the
+outlet: the kernel wins (0006 §5.3).
+
+## Heartbeat
+`run` and `serve` send `POST /api/v1/edge/heartbeat` (contract 0058 §11) at start and every minute: the agent's
+version and platform, the queue (pending, dead as rejected, oldest pending), the last push the kernel answered, the
+last complete reference data pull, and under `serve` each printer's last outcome (`ok`, `error` with the reason, or
+`unknown` before its first job). The kernel shows it in its device list and tells head office when a device that had
+events queued goes quiet for 15 minutes. A failed heartbeat is ignored until the next minute; a revoked device stops.
+
 The queue is an append-only `queue.log` in `<dir>/queue/`: one CRC-checked JSON record per line, fsync per write.
 A torn last line (power cut) is truncated on open. The protocol types live in `internal/edgesync` until rangka-os
 ships `kernel/pkg/edgesync` at a tagged release.

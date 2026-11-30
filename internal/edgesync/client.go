@@ -95,21 +95,34 @@ func (c *Client) do(ctx context.Context, path string, in, out any) error {
 		return fmt.Errorf("%w: reading response: %w", ErrUnknownOutcome, err)
 	}
 	if resp.StatusCode/100 != 2 {
-		he := &HTTPError{Status: resp.StatusCode}
-		var eb ErrorBody
-		if json.Unmarshal(data, &eb) == nil {
-			he.Code, he.Message = eb.Error.Code, eb.Error.Message
-		}
-		if n, err := strconv.Atoi(strings.TrimSpace(resp.Header.Get("Retry-After"))); err == nil && n > 0 {
-			he.RetryAfter = time.Duration(n) * time.Second
-		}
-		if resp.StatusCode == http.StatusUnauthorized && he.Code == "device_revoked" {
-			return fmt.Errorf("%w: %w", ErrRevoked, he)
-		}
-		return he
+		return httpError(resp, data)
 	}
 	if err := json.Unmarshal(data, out); err != nil {
 		return fmt.Errorf("%w: bad kernel response: %w", ErrUnknownOutcome, err)
 	}
 	return nil
+}
+
+// httpError turns a non-2xx answer into an *HTTPError (ErrRevoked for a revoked device).
+func httpError(resp *http.Response, data []byte) error {
+	he := &HTTPError{Status: resp.StatusCode}
+	var eb ErrorBody
+	if json.Unmarshal(data, &eb) == nil {
+		he.Code, he.Message = eb.Error.Code, eb.Error.Message
+	}
+	if n, err := strconv.Atoi(strings.TrimSpace(resp.Header.Get("Retry-After"))); err == nil && n > 0 {
+		he.RetryAfter = time.Duration(n) * time.Second
+	}
+	if resp.StatusCode == http.StatusUnauthorized && he.Code == "device_revoked" {
+		return fmt.Errorf("%w: %w", ErrRevoked, he)
+	}
+	return he
+}
+
+// Heartbeat reports the device's status (contract 0058 §11). It is status only: callers ignore a failure and try
+// again at the next beat.
+func (c *Client) Heartbeat(ctx context.Context, hb Heartbeat) (HeartbeatResponse, error) {
+	var out HeartbeatResponse
+	err := c.do(ctx, "/heartbeat", hb, &out)
+	return out, err
 }
