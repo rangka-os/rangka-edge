@@ -1,0 +1,24 @@
+{
+  "layout": "receipt",
+  "header": {"name": "Kopi Senja", "address": "Jl. Batununggal Indah No. 12,\nBandung", "phone": "0812-0000-0000"},
+  "outlet_name": "Kopi Senja Batununggal",
+  "cashier": "Dewi",
+  "table": "A3",
+  "drawer": true,
+  "doc": {
+    "name": "STRK-BTR-K1-2611-00042", "date": "2026-11-30", "sold_at": "2026-11-30T12:41:05+07:00", "docstatus": 1,
+    "order_type": "dine_in", "table": "BTR-A3",
+    "options": [
+      {"line": "L1", "option": "OPT-PEDAS5", "label": "Pedas level 5", "price_delta": 0},
+      {"line": "L2", "option": "OPT-LESS", "label": "Less sugar", "price_delta": 0},
+      {"line": "L2", "option": "OPT-OAT", "label": "Oat milk", "price_delta": 5000}
+    ],
+    "items": [
+      {"line_key": "L1", "item": "NASGOR", "description": "Nasi Goreng Spesial Kampung Pedas Level 5 + Telur Ceplok Dobel", "qty": 2, "rate": 38000, "amount": 76000, "note": "telur matang"},
+      {"line_key": "L2", "item": "KOPI-AREN", "description": "Es Kopi Susu Gula Aren", "qty": 1, "rate": 28000, "option_delta": 5000, "amount": 28000}
+    ],
+    "subtotal": 104000, "service_pct": 5, "service_charge": 5200, "pbjt_pct": 10, "pbjt": 10920,
+    "raw_total": 120120, "rounding": -120, "grand_total": 120000, "amount_due": 120000,
+    "payments": [{"method": "cash", "amount": 150000, "party": 1}], "parties": 1, "change_amount": 30000
+  }
+}

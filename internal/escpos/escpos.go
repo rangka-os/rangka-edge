@@ -186,30 +186,53 @@ func init() {
 	}
 }
 
-// Clean folds text to printable ASCII: accents dropped (é -> e), tabs and newlines become spaces, other runes '?'.
+// Clean folds text to printable ASCII: accents dropped (é -> e), tabs and newlines become spaces, emoji and their
+// joiners dropped with the space they leave ("Nasi 🍚 goreng" prints "Nasi goreng"), other runes '?'.
 func Clean(s string) string {
-	var out strings.Builder
+	out := make([]byte, 0, len(s))
+	dropped := false // the last rune was an emoji: the space it leaves behind is not doubled
 	for _, r := range s {
-		if c, ok := fold[r]; ok {
-			out.WriteByte(c)
+		if emoji(r) {
+			if n := len(out); n > 0 && out[n-1] == ' ' {
+				out = out[:n-1]
+			}
+			dropped = true
 			continue
 		}
-		switch {
-		case r == '\t' || r == '\n' || r == '\r':
-			out.WriteByte(' ')
-		case r == '–' || r == '—':
-			out.WriteByte('-')
-		case r == '‘' || r == '’':
-			out.WriteByte('\'')
-		case r == '“' || r == '”':
-			out.WriteByte('"')
-		case r >= 0x20 && r < 0x7f:
-			out.WriteRune(r)
-		default:
-			out.WriteByte('?')
+		var c byte
+		if f, ok := fold[r]; ok {
+			c = f
+		} else {
+			switch {
+			case r == '\t' || r == '\n' || r == '\r':
+				c = ' '
+			case r == '–' || r == '—':
+				c = '-'
+			case r == '‘' || r == '’':
+				c = '\''
+			case r == '“' || r == '”':
+				c = '"'
+			case r >= 0x20 && r < 0x7f:
+				c = byte(r)
+			default:
+				c = '?'
+			}
 		}
+		if c == ' ' && dropped && len(out) == 0 {
+			continue
+		}
+		dropped = false
+		out = append(out, c)
 	}
-	return out.String()
+	return string(out)
+}
+
+// emoji reports the pictographs a thermal printer cannot draw and a reader does not miss: the emoji planes
+// U+1F000-U+1FAFF, misc symbols and dingbats U+2600-U+27BF, variation selectors U+FE00-U+FE0F, the zero-width joiner,
+// skin tones and tags (U+E0000-U+E007F). Ranges, not Unicode categories, so printer-escpos.js matches byte for byte.
+func emoji(r rune) bool {
+	return (r >= 0x1F000 && r <= 0x1FAFF) || (r >= 0x2600 && r <= 0x27BF) || (r >= 0xFE00 && r <= 0xFE0F) ||
+		r == 0x200D || (r >= 0xE0000 && r <= 0xE007F)
 }
 
 // Wrap splits ASCII text into lines of at most w characters, breaking at spaces where it can.
