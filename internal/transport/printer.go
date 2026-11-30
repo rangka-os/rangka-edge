@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"net/url"
 	"os"
@@ -21,7 +22,8 @@ type Printer interface {
 //   - tcp://host[:port]  a network printer's raw port (default 9100, the port Epson, Xprinter and most LAN printers
 //     listen on);
 //   - file:/dev/usb/lp0, file:///dev/cu.usbserial-1  a USB or serial printer the OS exposes as a device file, or any
-//     file (tests, archiving the bytes).
+//     file (tests, archiving the bytes). On a character device the printer must answer a status query before and
+//     after the job; ?status=0 turns that off for a printer that never answers.
 func OpenPrinter(addr string) (Printer, error) {
 	u, err := url.Parse(addr)
 	if err != nil || u.Scheme == "" {
@@ -45,7 +47,7 @@ func OpenPrinter(addr string) (Printer, error) {
 		if p == "" {
 			return nil, fmt.Errorf("printer %q: no path", addr)
 		}
-		return &filePrinter{path: p}, nil
+		return &filePrinter{path: p, status: u.Query().Get("status") != "0", timeout: 3 * time.Second}, nil
 	}
 	return nil, fmt.Errorf("printer %q: unknown scheme %q (tcp, file)", addr, u.Scheme)
 }
@@ -87,12 +89,28 @@ func (p *tcpPrinter) Print(ctx context.Context, job []byte) error {
 	return nil
 }
 
-type filePrinter struct{ path string }
+type filePrinter struct {
+	path    string
+	status  bool          // ask the printer for its status around the job (a serial or Bluetooth device file)
+	timeout time.Duration // how long the printer has to answer a status query
+}
 
 func (p *filePrinter) String() string { return "file:" + p.path }
 
 // Print appends the job to the file (a device file takes it as a stream; a plain file collects jobs).
-func (p *filePrinter) Print(_ context.Context, job []byte) error {
+//
+// A serial or Bluetooth device file (a character device, e.g. /dev/cu.RPP210A-1ECB or /dev/rfcomm0) accepts writes
+// even when the printer is off or the link is gone: the bytes wait in the OS buffer and the write "succeeds" (F&B
+// pilot finding F-P1). So on a character device the printer is asked first (ESC/POS DLE EOT 1, real-time status) and
+// must answer within the timeout, its paper sensor (DLE EOT 4) must not say the roll is out, and it is asked again
+// after the job, so a printer that died mid-receipt fails the job. A printer that never answers status queries takes
+// file:/dev/...?status=0.
+func (p *filePrinter) Print(ctx context.Context, job []byte) error {
+	if p.status {
+		if fi, err := os.Stat(p.path); err == nil && fi.Mode()&os.ModeCharDevice != 0 {
+			return p.printChecked(ctx, job)
+		}
+	}
 	f, err := os.OpenFile(p.path, os.O_WRONLY|os.O_APPEND|os.O_CREATE, 0o644)
 	if err != nil {
 		return fmt.Errorf("printer %s: %w", p.path, err)
@@ -105,6 +123,96 @@ func (p *filePrinter) Print(_ context.Context, job []byte) error {
 		return fmt.Errorf("printer %s: %w", p.path, err)
 	}
 	return nil
+}
+
+func (p *filePrinter) printChecked(ctx context.Context, job []byte) error {
+	f, err := os.OpenFile(p.path, os.O_RDWR, 0)
+	if err != nil {
+		return fmt.Errorf("printer %s: %w", p.path, err)
+	}
+	defer f.Close()
+	if err := Ready(ctx, f, p.timeout); err != nil {
+		return fmt.Errorf("printer %s: %w", p.path, err)
+	}
+	if _, err := f.Write(job); err != nil {
+		return fmt.Errorf("printer %s: %w", p.path, err)
+	}
+	// still there after the bytes went out: a link that dropped or a printer switched off during the write does not
+	// answer (a real-time query is answered at once, so this proves the link, not the paper)
+	if _, err := query(ctx, f, dleEOT1, p.timeout); err != nil {
+		return fmt.Errorf("printer %s: no answer after the receipt (link dropped or printer off mid-print): %w", p.path, err)
+	}
+	return nil
+}
+
+// ESC/POS real-time status queries (DLE EOT n).
+var (
+	dleEOT1 = []byte{0x10, 0x04, 0x01} // printer status
+	dleEOT4 = []byte{0x10, 0x04, 0x04} // paper roll sensor
+)
+
+// ErrNoAnswer is a printer that did not answer a status query in time: off, out of range, or the link is gone.
+var ErrNoAnswer = errors.New("printer does not answer (off, out of range, or Bluetooth not connected)")
+
+// ErrPaperOut is a printer whose paper sensor says the roll is out.
+var ErrPaperOut = errors.New("printer paper is out")
+
+// Ready asks a printer on a two-way link whether it can print: it must answer DLE EOT 1 with a status byte (bits 1
+// and 4 set, bit 7 clear) and its paper sensor (DLE EOT 4) must not report the roll out (bits 5 and 6).
+func Ready(ctx context.Context, rw io.ReadWriter, timeout time.Duration) error {
+	b, err := query(ctx, rw, dleEOT1, timeout)
+	if err != nil {
+		return err
+	}
+	if b&0x12 != 0x12 || b&0x80 != 0 {
+		return fmt.Errorf("printer answered 0x%02x, not an ESC/POS status: %w", b, ErrNoAnswer)
+	}
+	if b, err = query(ctx, rw, dleEOT4, timeout); err != nil {
+		return err
+	}
+	if b&0x60 == 0x60 {
+		return ErrPaperOut
+	}
+	return nil
+}
+
+// query writes a status query and reads the one-byte answer, giving up after timeout (or when ctx ends).
+func query(ctx context.Context, rw io.ReadWriter, q []byte, timeout time.Duration) (byte, error) {
+	if _, err := rw.Write(q); err != nil {
+		return 0, err
+	}
+	type res struct {
+		b   byte
+		err error
+	}
+	ch := make(chan res, 1)
+	go func() {
+		var buf [1]byte
+		for {
+			n, err := rw.Read(buf[:])
+			if n == 1 {
+				ch <- res{b: buf[0]}
+				return
+			}
+			if err != nil {
+				ch <- res{err: err}
+				return
+			}
+		}
+	}()
+	t := time.NewTimer(timeout)
+	defer t.Stop()
+	select {
+	case r := <-ch:
+		if r.err != nil {
+			return 0, fmt.Errorf("%w: %v", ErrNoAnswer, r.err)
+		}
+		return r.b, nil
+	case <-t.C:
+	case <-ctx.Done():
+	}
+	// a reader blocked on the device ends when the caller closes it
+	return 0, ErrNoAnswer
 }
 
 // IsAddr reports whether s looks like a printer address OpenPrinter takes.

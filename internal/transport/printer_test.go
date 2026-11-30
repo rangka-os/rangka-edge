@@ -2,6 +2,7 @@ package transport
 
 import (
 	"context"
+	"errors"
 	"io"
 	"net"
 	"os"
@@ -83,5 +84,80 @@ func TestOpenPrinterAddresses(t *testing.T) {
 		if _, err := OpenPrinter(bad); err == nil {
 			t.Errorf("%q accepted", bad)
 		}
+	}
+}
+
+// fakePrinter answers ESC/POS status queries on one end of a pipe: status for DLE EOT 1, paper for DLE EOT 4; silent
+// answers nothing (a printer that is off while the OS still takes the bytes).
+func fakePrinter(t *testing.T, status, paper byte, silent bool) net.Conn {
+	t.Helper()
+	a, b := net.Pipe()
+	go func() {
+		buf := make([]byte, 3)
+		for {
+			if _, err := io.ReadFull(b, buf); err != nil {
+				return
+			}
+			if silent || buf[0] != 0x10 || buf[1] != 0x04 {
+				continue
+			}
+			ans := status
+			if buf[2] == 4 {
+				ans = paper
+			}
+			if _, err := b.Write([]byte{ans}); err != nil {
+				return
+			}
+		}
+	}()
+	t.Cleanup(func() { a.Close(); b.Close() })
+	return a
+}
+
+func TestReadyStatus(t *testing.T) {
+	ctx := context.Background()
+	if err := Ready(ctx, fakePrinter(t, 0x12, 0x12, false), time.Second); err != nil {
+		t.Fatalf("a ready printer: %v", err)
+	}
+	if err := Ready(ctx, fakePrinter(t, 0x12, 0x72, false), time.Second); !errors.Is(err, ErrPaperOut) {
+		t.Fatalf("paper out: %v", err)
+	}
+	if err := Ready(ctx, fakePrinter(t, 0x41, 0x12, false), time.Second); !errors.Is(err, ErrNoAnswer) {
+		t.Fatalf("a byte that is not a status: %v", err)
+	}
+	start := time.Now()
+	if err := Ready(ctx, fakePrinter(t, 0, 0, true), 200*time.Millisecond); !errors.Is(err, ErrNoAnswer) {
+		t.Fatalf("a printer that is off: %v", err)
+	}
+	if d := time.Since(start); d > 2*time.Second {
+		t.Fatalf("gave up after %v", d)
+	}
+	cctx, cancel := context.WithCancel(ctx)
+	cancel()
+	if err := Ready(cctx, fakePrinter(t, 0, 0, true), time.Minute); !errors.Is(err, ErrNoAnswer) {
+		t.Fatalf("a cancelled context: %v", err)
+	}
+}
+
+func TestFilePrinterStatusParam(t *testing.T) {
+	p, err := OpenPrinter("file:/dev/cu.RPP210A-1ECB")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if fp := p.(*filePrinter); !fp.status || fp.path != "/dev/cu.RPP210A-1ECB" {
+		t.Fatalf("status check on by default: %+v", fp)
+	}
+	p, _ = OpenPrinter("file:///dev/rfcomm0?status=0")
+	if fp := p.(*filePrinter); fp.status || fp.path != "/dev/rfcomm0" {
+		t.Fatalf("?status=0 turns it off: %+v", fp)
+	}
+	// a plain file is never asked (tests and archives keep working)
+	f := filepath.Join(t.TempDir(), "jobs.bin")
+	p, _ = OpenPrinter("file:" + f)
+	if err := p.Print(context.Background(), []byte("abc")); err != nil {
+		t.Fatal(err)
+	}
+	if b, _ := os.ReadFile(f); string(b) != "abc" {
+		t.Fatalf("file = %q", b)
 	}
 }
