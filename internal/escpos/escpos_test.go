@@ -47,10 +47,12 @@ func TestDoubleWidthHalvesColumns(t *testing.T) {
 
 func TestCleanFoldsToASCII(t *testing.T) {
 	for in, want := range map[string]string{
-		"Café Ñusa":      "Cafe Nusa",
-		"Kopi\tsusu\n":   "Kopi susu ",
-		"Es teh – manis": "Es teh - manis",
-		"Nasi 🍚 goreng":  "Nasi ? goreng",
+		"Café Ñusa":          "Cafe Nusa",
+		"Kopi\tsusu\n":       "Kopi susu ",
+		"Es teh – manis":     "Es teh - manis",
+		"Nasi 🍚 goreng":      "Nasi goreng",
+		"🍮 Puding karamel 🍮": "Puding karamel", "Es teh 🧊🍋 manis": "Es teh manis", "Kopi ☕️ susu": "Kopi susu",
+		"Keluarga 👨‍👩‍👧 paket": "Keluarga paket", "Ramen 拉麺": "Ramen ??",
 		"‘Spesial’ “ok”": "'Spesial' \"ok\"",
 	} {
 		if got := Clean(in); got != want {

@@ -35,7 +35,10 @@ type Job struct {
 	Header     Header         `json:"header"`      // receipt only
 	OutletName string         `json:"outlet_name"` // shown under the header (receipt) or at the top (kitchen)
 	Station    string         `json:"station"`     // kitchen: the station the ticket is for (Dapur, Bar)
-	PrintedAt  string         `json:"printed_at"`  // RFC3339; kitchen prints its time, receipt nothing extra
+	PrintedAt  string         `json:"printed_at"`  // RFC3339; kitchen prints its time
+	Cashier    string         `json:"cashier"`     // receipt: the cashier's name (the person unlocked on the device)
+	Time       string         `json:"time"`        // receipt: the sale's local time "12.41"; else read from doc.sold_at
+	Table      string         `json:"table"`       // receipt: the table's label; else doc.table
 	Drawer     bool           `json:"drawer"`      // receipt: kick the cash drawer (a cash payment)
 	Copy       bool           `json:"copy"`        // a reprint: prints SALINAN
 }
@@ -78,7 +81,9 @@ func Render(j Job, cols int) ([]byte, error) {
 	return nil, fmt.Errorf("unknown layout %q (receipt, kitchen)", j.Layout)
 }
 
-// Receipt is the cashier receipt of a pos_sale.
+// Receipt is the cashier receipt of a pos_sale. Its amounts follow the HTML print format pos_receipt of module pos
+// (same lines, same words, same order): line options and promos under each line, then subtotal, bill promos and
+// discounts, service charge, PBJT, rounding, the total, payments and change, so the paper adds up to the total.
 func Receipt(j Job, cols int) []byte {
 	d := j.Doc
 	b := escpos.New(cols)
@@ -105,33 +110,101 @@ func Receipt(j Job, cols int) []byte {
 	}
 	b.Align(escpos.Left).Rule('-')
 	b.Pair("Struk", str(d["name"]))
-	b.Pair("Tanggal", Date(str(d["date"])))
+	when := Date(str(d["date"]))
+	if t := j.Time; t != "" {
+		when += " " + t
+	} else if t := ClockOf(str(d["sold_at"])); t != "" {
+		when += " " + t
+	}
+	b.Pair("Tanggal", when)
+	if j.Cashier != "" {
+		b.Pair("Kasir", j.Cashier)
+	}
+	tableLine(b, j, "Pesanan")
 	if v := str(d["buyer"]); v != "" {
 		b.Pair("Pembeli", v)
 	}
 	b.Rule('-')
+	opts := rows(d["options"])
 	for _, row := range rows(d["items"]) {
 		name := str(row["description"])
 		if name == "" {
 			name = str(row["item"])
 		}
 		b.Line(name)
+		for _, o := range lineOptions(opts, str(row["line_key"])) {
+			{
+				label := str(o["label"])
+				if label == "" {
+					label = str(o["option"])
+				}
+				if v := num(o["price_delta"]); v != 0 {
+					sign := "+ "
+					if v < 0 {
+						sign, v = "- ", -v
+					}
+					b.Pair("  + "+label, sign+Rupiah(v))
+				} else {
+					b.Line("  + " + label)
+				}
+			}
+		}
 		left := Number(num(row["qty"])) + " x " + Rupiah(num(row["rate"]))
 		if p := num(row["discount_pct"]); p != 0 {
 			left += " (-" + Number(p) + "%)"
 		}
-		b.Pair("  "+left, Rupiah(num(row["amount"]))) // the note goes to the kitchen ticket, as in pos_receipt
+		amount := Rupiah(num(row["amount"]))
+		if truthy(row["is_gift"]) {
+			amount = "Gratis"
+		}
+		b.Pair("  "+left, amount) // the note goes to the kitchen ticket, as in pos_receipt
+		if v := num(row["promo_discount"]); v != 0 {
+			b.Pair("  Promo "+str(row["promo_name"]), "-"+Rupiah(v))
+		}
 	}
 	b.Rule('-')
-	if v := num(d["discount_amount"]); v != 0 {
+	adds := false
+	for _, f := range []string{"discount_amount", "bill_promo", "member_discount", "points_discount", "service_charge", "pbjt", "rounding"} {
+		if num(d[f]) != 0 {
+			adds = true
+		}
+	}
+	if adds {
 		b.Pair("Subtotal", Rupiah(num(d["subtotal"])))
+	}
+	if v := num(d["bill_promo"]); v != 0 {
+		b.Pair(strings.TrimSpace("Promo nota "+str(d["promo_name"])), "-"+Rupiah(v))
+	}
+	if v := num(d["member_discount"]); v != 0 {
+		b.Pair("Diskon member", "-"+Rupiah(v))
+	}
+	if v := num(d["points_discount"]); v != 0 {
+		b.Pair("Tukar "+Number(num(d["points_redeemed"]))+" poin", "-"+Rupiah(v))
+	}
+	if v := num(d["discount_amount"]); v != 0 {
 		b.Pair("Diskon nota", "-"+Rupiah(v))
 	}
-	b.Bold(true).Pair("Total", Rupiah(num(d["grand_total"]))).Bold(false)
+	if v := num(d["promo_total"]); v != 0 {
+		b.Pair("Hemat dari promo", Rupiah(v))
+	}
+	if v := num(d["service_charge"]); v != 0 {
+		b.Pair("Service charge "+Number(num(d["service_pct"]))+"%", Rupiah(v))
+	}
+	if v := num(d["pbjt"]); v != 0 {
+		b.Pair("PBJT "+Number(num(d["pbjt_pct"]))+"%", Rupiah(v))
+	}
+	if v := num(d["rounding"]); v != 0 {
+		b.Pair("Pembulatan", Rupiah(v))
+	}
+	b.Bold(true).Pair("TOTAL", Rupiah(num(d["grand_total"]))).Bold(false)
 	if v := num(d["ppn_in_sales"]); v != 0 {
 		b.Pair("Termasuk PPN", Rupiah(v))
 	}
+	if v := num(d["deposit_used"]); v != 0 {
+		b.Pair("Deposit", Rupiah(v))
+	}
 	pays := rows(d["payments"])
+	split := num(d["parties"]) > 1
 	for _, p := range pays {
 		label := "Tunai"
 		if str(p["method"]) == "qris" {
@@ -140,10 +213,20 @@ func Receipt(j Job, cols int) []byte {
 				label += " " + r
 			}
 		}
+		if split {
+			label = "Bagian " + str(p["party"]) + ": " + label
+		}
 		b.Pair(label, Rupiah(num(p["amount"])))
 	}
 	if len(pays) == 0 {
-		b.Pair("Tunai", Rupiah(num(d["grand_total"])))
+		// pos_receipt prints the amount due (the total less a member's deposit); a record without it, the total
+		if _, ok := d["amount_due"]; ok {
+			if v := num(d["amount_due"]); v != 0 {
+				b.Pair("Tunai", Rupiah(v))
+			}
+		} else {
+			b.Pair("Tunai", Rupiah(num(d["grand_total"])))
+		}
 	}
 	if v := num(d["change_amount"]); v != 0 {
 		b.Pair("Kembalian", Rupiah(v))
@@ -171,6 +254,78 @@ func Receipt(j Job, cols int) []byte {
 	return b.Bytes()
 }
 
+// tableLine prints the table and the order type ("Meja  A3 (Makan di sini)"), or the order type alone under label
+// when the sale has no table ("Bawa pulang"); nothing when it has neither.
+func tableLine(b *escpos.Builder, j Job, label string) {
+	table := j.Table
+	if table == "" {
+		table = str(j.Doc["table"])
+	}
+	kind := orderTypes[str(j.Doc["order_type"])]
+	switch {
+	case table != "" && kind != "":
+		b.Pair("Meja", table+" ("+kind+")")
+	case table != "":
+		b.Pair("Meja", table)
+	case kind != "":
+		b.Pair(label, kind)
+	}
+}
+
+// lineOptions are the options rows of one line (pos_sale.options names its line by line_key); a line without a key,
+// or an option whose line is gone, prints none.
+func lineOptions(opts []map[string]any, key string) []map[string]any {
+	var out []map[string]any
+	if key == "" {
+		return out
+	}
+	for _, o := range opts {
+		if str(o["line"]) == key {
+			out = append(out, o)
+		}
+	}
+	return out
+}
+
+// orderTypes are the words of pos_sale.order_type (module pos).
+var orderTypes = map[string]string{"dine_in": "Makan di sini", "takeaway": "Bawa pulang", "online": "Online"}
+
+// ClockOf reads the wall-clock time written in a timestamp ("2026-11-30T12:41:05+07:00" -> "12.41"): the hour and
+// minute as written, in the timestamp's own offset, never converted; anything else gives "".
+func ClockOf(s string) string {
+	if len(s) < 16 || (s[10] != 'T' && s[10] != ' ') {
+		return ""
+	}
+	if _, err := time.Parse("2006-01-02", s[:10]); err != nil {
+		return ""
+	}
+	h, m := s[11:13], s[14:16]
+	if s[13] != ':' || !digits(h) || !digits(m) || h > "23" || m > "59" {
+		return ""
+	}
+	return h + "." + m
+}
+
+func digits(s string) bool {
+	for _, c := range s {
+		if c < '0' || c > '9' {
+			return false
+		}
+	}
+	return s != ""
+}
+
+// truthy is a check field as a record carries it: true, a non-zero number, or "1"/"true".
+func truthy(v any) bool {
+	switch x := v.(type) {
+	case bool:
+		return x
+	case string:
+		return x == "1" || x == "true"
+	}
+	return num(v) != 0
+}
+
 // Kitchen is the kitchen ticket of a pos_sale: what to make, big enough to read from the stove, no prices.
 func Kitchen(j Job, cols int) []byte {
 	d := j.Doc
@@ -190,6 +345,7 @@ func Kitchen(j Job, cols int) []byte {
 	}
 	b.Align(escpos.Left).Rule('=')
 	b.Pair("Pesanan", str(d["name"]))
+	tableLine(b, j, "Jenis")
 	if v := str(d["buyer"]); v != "" {
 		b.Pair("Atas nama", v)
 	}
@@ -197,12 +353,20 @@ func Kitchen(j Job, cols int) []byte {
 		b.Pair("Jam", t.Format("15:04"))
 	}
 	b.Rule('=')
+	opts := rows(d["options"])
 	for _, row := range rows(d["items"]) {
 		name := str(row["description"])
 		if name == "" {
 			name = str(row["item"])
 		}
 		b.Bold(true).Size(false, true).Line(Number(num(row["qty"]))+" x "+name).Size(false, false).Bold(false)
+		for _, o := range lineOptions(opts, str(row["line_key"])) {
+			label := str(o["label"])
+			if label == "" {
+				label = str(o["option"])
+			}
+			b.Bold(true).Line("   + " + label).Bold(false)
+		}
 		if n := str(row["note"]); n != "" {
 			b.Line("   * " + n)
 		}
