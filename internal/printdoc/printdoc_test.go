@@ -26,7 +26,7 @@ func TestReceipt80mm(t *testing.T) {
 		"Struk                        STRK-DGO-2611-00007\n",
 		"Tanggal                              11 Nov 2026\n",
 		"Tahu goreng original\n  2 x Rp 15.000                        Rp 30.000\nTahu isi sayur\n",
-		"  1,5 x Rp 20.000 (-10%)               Rp 27.000\n",
+		"  1,5 x Rp 20.000                      Rp 30.000\n  Diskon 10%                           -Rp 3.000\n",
 		"Subtotal                               Rp 57.000\n", "Diskon nota                            -Rp 2.000\n",
 		"TOTAL                                  Rp 55.000\n", "Tunai                                  Rp 40.000\n",
 		"QRIS INV-7781                          Rp 15.000\n", "LUNAS\n", "Terima kasih\n", "[POTONG]\n",
