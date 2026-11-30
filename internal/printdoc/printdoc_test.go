@@ -77,7 +77,7 @@ func TestKitchenTicket(t *testing.T) {
 	j.Station = "bar"
 	got := escpos.Decode(Kitchen(j, escpos.Cols80))
 	for _, want := range []string{"BAR\n", "Outlet Dago\n", "Pesanan                      STRK-DGO-2611-00007\n", "Atas nama                                 Meja 4\n",
-		"Jam                                        12:05\n", "2 x Tahu goreng original\n   * tidak pedas\n", "1,5 x Tahu isi sayur\n", "[POTONG]\n"} {
+		"Jam                                        12.05\n", "2 x Tahu goreng original\n   * tidak pedas\n", "1,5 x Tahu isi sayur\n", "[POTONG]\n"} {
 		if !strings.Contains(got, want) {
 			t.Errorf("ticket lacks %q\n%s", want, got)
 		}
