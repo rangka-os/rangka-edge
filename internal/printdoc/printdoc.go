@@ -350,7 +350,7 @@ func Kitchen(j Job, cols int) []byte {
 		b.Pair("Atas nama", v)
 	}
 	if t, err := time.Parse(time.RFC3339, j.PrintedAt); err == nil {
-		b.Pair("Jam", t.Format("15:04"))
+		b.Pair("Jam", t.Format("15.04") // Indonesian clock, as the receipt)
 	}
 	b.Rule('=')
 	opts := rows(d["options"])

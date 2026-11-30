@@ -130,7 +130,7 @@ func TestKitchenOptionsAndTable(t *testing.T) {
 	j.PrintedAt = "2026-11-30T12:41:30+07:00"
 	got := escpos.Decode(Kitchen(j, escpos.Cols58))
 	for _, want := range []string{
-		"Meja          A3 (Makan di sini)\n", "Jam                        12:41\n",
+		"Meja          A3 (Makan di sini)\n", "Jam                        12.41\n",
 		"Dobel\n   + Pedas level 5\n   * telur matang\n", "1 x Es Kopi Susu Gula Aren\n   + Less sugar\n   + Oat milk\n",
 	} {
 		if !strings.Contains(got, want) {
