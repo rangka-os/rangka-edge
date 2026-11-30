@@ -126,38 +126,51 @@ func Receipt(j Job, cols int) []byte {
 	}
 	b.Rule('-')
 	opts := rows(d["options"])
+	// every amount on a line is its own price and the amounts column adds up to the subtotal (owner's call, F&B pilot
+	// G1): the item at its base price (rate less its options' extras), each paid option with its own amount, the line
+	// discount as its own row, then the line promo; nothing on the paper is a total of other rows above the subtotal
 	for _, row := range rows(d["items"]) {
 		name := str(row["description"])
 		if name == "" {
 			name = str(row["item"])
 		}
 		b.Line(name)
-		for _, o := range lineOptions(opts, str(row["line_key"])) {
-			{
-				label := str(o["label"])
-				if label == "" {
-					label = str(o["option"])
-				}
-				if v := num(o["price_delta"]); v != 0 {
-					sign := "+ "
-					if v < 0 {
-						sign, v = "- ", -v
-					}
-					b.Pair("  + "+label, sign+Rupiah(v))
-				} else {
-					b.Line("  + " + label)
-				}
+		qty, rate := num(row["qty"]), num(row["rate"])
+		los := lineOptions(opts, str(row["line_key"]))
+		extra := num(row["option_delta"])
+		if _, ok := row["option_delta"]; !ok {
+			for _, o := range los {
+				extra += num(o["price_delta"])
 			}
 		}
-		left := Number(num(row["qty"])) + " x " + Rupiah(num(row["rate"]))
-		if p := num(row["discount_pct"]); p != 0 {
-			left += " (-" + Number(p) + "%)"
+		gift := truthy(row["is_gift"])
+		base := Rupiah(qty * (rate - extra))
+		if gift {
+			base = "Gratis"
 		}
-		amount := Rupiah(num(row["amount"]))
-		if truthy(row["is_gift"]) {
-			amount = "Gratis"
+		b.Pair("  "+Number(qty)+" x "+Rupiah(rate-extra), base) // the note goes to the kitchen ticket, as in pos_receipt
+		for _, o := range los {
+			label := str(o["label"])
+			if label == "" {
+				label = str(o["option"])
+			}
+			v := num(o["price_delta"])
+			if v == 0 || gift {
+				b.Line("  + " + label)
+				continue
+			}
+			if qty != 1 {
+				label += " (" + Number(qty) + "x)"
+			}
+			b.Pair("  + "+label, Rupiah(v*qty))
 		}
-		b.Pair("  "+left, amount) // the note goes to the kitchen ticket, as in pos_receipt
+		if off := qty*rate - num(row["amount"]); !gift && math.Round(off) != 0 {
+			label := "  Diskon"
+			if p := num(row["discount_pct"]); p != 0 {
+				label += " " + Number(p) + "%"
+			}
+			b.Pair(label, Rupiah(-off))
+		}
 		if v := num(row["promo_discount"]); v != 0 {
 			b.Pair("  Promo "+str(row["promo_name"]), "-"+Rupiah(v))
 		}
