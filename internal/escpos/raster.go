@@ -2,7 +2,6 @@ package escpos
 
 import (
 	"image"
-	"image/color"
 
 	"github.com/rangka-os/rangka-edge/internal/qrcode"
 )
@@ -84,10 +83,10 @@ func ToBitmap(img image.Image, maxW int) Bitmap {
 			var sum, n uint64
 			for sy := y0; sy < y1; sy++ {
 				for sx := x0; sx < x1; sx++ {
-					g := color.Gray16Model.Convert(img.At(r.Min.X+sx, r.Min.Y+sy)).(color.Gray16).Y
-					_, _, _, a := img.At(r.Min.X+sx, r.Min.Y+sy).RGBA()
-					// composite on white: luminance weighted by alpha, white where transparent
-					lum := (uint64(g)*uint64(a) + 0xffff*(0xffff-uint64(a))) / 0xffff
+					// RGBA is alpha-premultiplied: over white, a channel is c + (1 - a)
+					cr, cg, cb, a := img.At(r.Min.X+sx, r.Min.Y+sy).RGBA()
+					lum := (19595*uint64(cr) + 38470*uint64(cg) + 7471*uint64(cb) + 1<<15) >> 16
+					lum += 0xffff - uint64(a)
 					sum += lum
 					n++
 				}
@@ -121,4 +120,21 @@ func (b *Builder) QRImage(data string) *Builder {
 		}
 	}
 	return b.Raster(m)
+}
+
+// nativeQRMax is the most data QR sends to the printer's own QR command (GS ( k): longer payloads overrun the
+// buffer of common 58 mm printers.
+const nativeQRMax = 700
+
+// QRFits reports whether QR (native) or QRImage (image) prints data, so a caller prints the code's label only when
+// the code itself prints.
+func QRFits(data string, image bool) bool {
+	if data == "" {
+		return false
+	}
+	if !image {
+		return len(data) <= nativeQRMax
+	}
+	_, err := qrcode.Encode([]byte(data), qrcode.M)
+	return err == nil
 }

@@ -138,7 +138,7 @@ func (b *Builder) Feed(n int) *Builder {
 // QR prints data as a QR code (model 2, module size 6, error correction M), centred. Empty data or data over
 // 700 bytes prints nothing.
 func (b *Builder) QR(data string) *Builder {
-	if data == "" || len(data) > 700 {
+	if data == "" || len(data) > nativeQRMax {
 		return b
 	}
 	n := len(data) + 3

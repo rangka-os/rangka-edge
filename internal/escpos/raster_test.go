@@ -109,3 +109,19 @@ func TestCodePage(t *testing.T) {
 		t.Fatalf("decode skips ESC t: %q", got)
 	}
 }
+
+func TestImageSemiTransparent(t *testing.T) {
+	img := image.NewNRGBA(image.Rect(0, 0, 2, 1))
+	img.Set(0, 0, color.NRGBA{128, 128, 128, 128}) // half-transparent mid grey over white: light, prints white
+	img.Set(1, 0, color.NRGBA{0, 0, 0, 200})       // mostly opaque black: prints black
+	m := ToBitmap(img, 0)
+	if m.At(0, 0) || !m.At(1, 0) {
+		t.Fatalf("semi-transparent: %v", m.Pix)
+	}
+}
+
+func TestQRFits(t *testing.T) {
+	if QRFits("", false) || !QRFits("abc", false) || QRFits(strings.Repeat("x", 701), false) || !QRFits(strings.Repeat("x", 701), true) || QRFits(strings.Repeat("x", 3000), true) {
+		t.Fatal("QRFits")
+	}
+}

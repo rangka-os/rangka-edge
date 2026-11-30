@@ -46,6 +46,10 @@ func TestReceiptPrinterOptions(t *testing.T) {
 	if _, err := ReceiptWith(j, escpos.Cols58, Options{CodePage: "cp999"}); err == nil {
 		t.Error("an unknown code page is an error")
 	}
+	j.QR = strings.Repeat("x", 800)
+	if got := escpos.Decode(Receipt(j, escpos.Cols58)); strings.Contains(got, "Scan QRIS") {
+		t.Error("a code too long to print leaves no label behind")
+	}
 	k, _ := KitchenWith(j, escpos.Cols58, Options{Logo: logo})
 	if strings.Contains(escpos.Decode(k), "[GAMBAR") || strings.Contains(escpos.Decode(k), "[QR") {
 		t.Error("the kitchen ticket prints no logo and no QR")
