@@ -118,3 +118,11 @@ func httpError(resp *http.Response, data []byte) error {
 	}
 	return he
 }
+
+// Heartbeat reports the device's status (contract 0058 §11). It is status only: callers ignore a failure and try
+// again at the next beat.
+func (c *Client) Heartbeat(ctx context.Context, hb Heartbeat) (HeartbeatResponse, error) {
+	var out HeartbeatResponse
+	err := c.do(ctx, "/heartbeat", hb, &out)
+	return out, err
+}

@@ -40,6 +40,7 @@ type Stub struct {
 	dataFailN    int
 	dataFailCode int
 	dataCalls    int
+	beats        map[string]edgesync.Heartbeat // device id -> last heartbeat
 }
 
 func New() *Stub {
@@ -95,6 +96,7 @@ func (s *Stub) Handler() http.Handler {
 	mux.HandleFunc("POST "+edgesync.BasePath+"/events", s.events)
 	mux.HandleFunc("GET "+edgesync.BasePath+"/config", s.config)
 	mux.HandleFunc("GET "+edgesync.BasePath+"/data/{set}", s.dataSet)
+	mux.HandleFunc("POST "+edgesync.BasePath+"/heartbeat", s.heartbeat)
 	return mux
 }
 

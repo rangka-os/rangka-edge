@@ -404,10 +404,14 @@ func (c *cli) run() func([]string) int {
 		defer stop()
 		logf := func(f string, a ...any) { fmt.Fprintf(c.stderr, time.Now().Format(time.RFC3339)+" "+f+"\n", a...) }
 		fmt.Fprintf(c.stderr, "running as %s against %s\n", d.DeviceID, d.Kernel)
-		if err := startPull(ctx, dir, d, logf); err != nil {
+		ref, err := startPull(ctx, dir, d, logf)
+		if err != nil {
 			return c.fail("%v", err)
 		}
-		err = newRunner(d, q, logf).Run(ctx)
+		rn := newRunner(d, q, logf)
+		go heartbeatLoop(ctx, &edgesync.Client{BaseURL: d.Kernel, Token: d.Token},
+			func() edgesync.Heartbeat { return beat(q, rn, ref, nil) }, logf)
+		err = rn.Run(ctx)
 		if err == nil || errors.Is(err, context.Canceled) {
 			return 0
 		}

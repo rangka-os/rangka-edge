@@ -17,6 +17,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/rangka-os/rangka-edge/internal/edgesync"
 	"github.com/rangka-os/rangka-edge/internal/printsvc"
 	"github.com/rangka-os/rangka-edge/internal/queue"
 	"github.com/rangka-os/rangka-edge/internal/refdata"
@@ -88,14 +89,26 @@ func (c *cli) serve() func([]string) int {
 					logf("print event not queued: %v", err)
 				}
 			}
+			rn := newRunner(d, q, logf)
 			go func() {
-				if err := newRunner(d, q, logf).Run(ctx); err != nil && !errors.Is(err, context.Canceled) {
+				if err := rn.Run(ctx); err != nil && !errors.Is(err, context.Canceled) {
 					logf("sync stopped: %v", err)
 				}
 			}()
-			if err := startPull(ctx, dir, d, logf); err != nil {
+			ref, err := startPull(ctx, dir, d, logf)
+			if err != nil {
 				return c.fail("%v", err)
 			}
+			// the heartbeat carries the printers' last outcome, so head office sees a printer out of paper or unplugged
+			go heartbeatLoop(ctx, &edgesync.Client{BaseURL: d.Kernel, Token: d.Token}, func() edgesync.Heartbeat {
+				return beat(q, rn, ref, func() []edgesync.PrinterStatus {
+					out := []edgesync.PrinterStatus{}
+					for _, h := range svc.Health() {
+						out = append(out, edgesync.PrinterStatus{Name: h.Name, Status: h.Status, Error: h.Error})
+					}
+					return out
+				})
+			}, logf)
 			fmt.Fprintf(c.stderr, "device %s: syncing with %s\n", d.DeviceID, d.Kernel)
 		case errors.Is(err, errNotRegistered):
 			// audit sisa-1111 R4: the screen's record is not checked against the kernel, and an unregistered device leaves no

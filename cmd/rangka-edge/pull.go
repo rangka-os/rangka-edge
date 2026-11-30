@@ -87,11 +87,11 @@ func pullLoop(ctx context.Context, st *refdata.Store, src refdata.Source, logf f
 }
 
 // startPull opens the reference data store and pulls in the background until ctx ends.
-func startPull(ctx context.Context, dir string, d device, logf func(string, ...any)) error {
+func startPull(ctx context.Context, dir string, d device, logf func(string, ...any)) (*refdata.Store, error) {
 	st, err := refdata.Open(dir)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	go pullLoop(ctx, st, &edgesync.Client{BaseURL: d.Kernel, Token: d.Token}, logf)
-	return nil
+	return st, nil
 }

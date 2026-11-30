@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"sync/atomic"
 	"time"
 
 	"github.com/rangka-os/rangka-edge/internal/edgesync"
@@ -28,6 +29,16 @@ type Runner struct {
 	// Sleep waits for d or until ctx is done (then it returns the ctx error). nil: a timer.
 	Sleep func(ctx context.Context, d time.Duration) error
 	Logf  func(format string, args ...any)
+
+	lastPush atomic.Int64 // unix nanoseconds of the last push the kernel answered; 0 before one
+}
+
+// LastPushAt is when the kernel last answered a push of this runner (zero before one), for the heartbeat.
+func (r *Runner) LastPushAt() time.Time {
+	if n := r.lastPush.Load(); n > 0 {
+		return time.Unix(0, n).UTC()
+	}
+	return time.Time{}
 }
 
 func (r *Runner) logf(format string, args ...any) {
@@ -73,6 +84,9 @@ func (r *Runner) Flush(ctx context.Context) (Report, error) {
 			keys[it.Key] = true
 		}
 		results, err := r.Pusher.Push(ctx, events)
+		if err == nil {
+			r.lastPush.Store(time.Now().UnixNano())
+		}
 		if err != nil {
 			return rep, err
 		}

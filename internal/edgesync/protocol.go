@@ -153,3 +153,33 @@ func (e *HTTPError) Error() string {
 
 // ErrRevoked means the kernel answered 401 device_revoked: stop syncing, keep the queue.
 var ErrRevoked = errors.New("edgesync: device token revoked")
+
+// Heartbeat is what a device reports about once a minute (contract 0058 §11, rangka-edge#8).
+type Heartbeat struct {
+	Version   string          `json:"version"`
+	Platform  string          `json:"platform"`
+	Queue     HeartbeatQueue  `json:"queue"`
+	LastPush  *time.Time      `json:"last_push_at"`
+	LastPull  *time.Time      `json:"last_pull_at"`
+	ShiftOpen bool            `json:"shift_open"`
+	Printers  []PrinterStatus `json:"printers"`
+}
+
+type HeartbeatQueue struct {
+	Pending         int        `json:"pending"`
+	Rejected        int        `json:"rejected"`
+	OldestPendingAt *time.Time `json:"oldest_pending_at"`
+}
+
+type PrinterStatus struct {
+	Name   string `json:"name"`
+	Status string `json:"status"` // ok | error | unknown
+	Error  string `json:"error"`
+}
+
+// HeartbeatResponse is the kernel's answer.
+type HeartbeatResponse struct {
+	OK            bool   `json:"ok"`
+	ServerTime    string `json:"server_time"`
+	OfflineAfterS int    `json:"offline_after_s"`
+}

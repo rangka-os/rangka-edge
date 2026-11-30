@@ -117,6 +117,9 @@ type Service struct {
 
 	mu   sync.Mutex
 	wake chan struct{}
+
+	healthMu sync.Mutex
+	health   map[string]PrinterHealth // printer name -> last outcome
 }
 
 // New prepares the spool directories.
@@ -251,6 +254,7 @@ func (s *Service) next(ctx context.Context) bool {
 	} else {
 		j.Error = ""
 	}
+	s.noteOutcome(j, err)
 	s.emit(j, kind, now, kick)
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -491,6 +495,50 @@ func (s *Service) Mux(version, device string) *http.ServeMux {
 		reply(w, 200, map[string]any{"job_id": j.JobID, "state": j.State, "attempts": j.Attempts, "error": j.Error})
 	})
 	return mux
+}
+
+// PrinterHealth is a printer's last outcome on this Edge, for the heartbeat (contract 0058 §11).
+type PrinterHealth struct {
+	Name   string `json:"name"`
+	Status string `json:"status"` // ok | error | unknown (configured, nothing printed yet)
+	Error  string `json:"error"`
+}
+
+func (s *Service) noteOutcome(j Job, err error) {
+	name, _, perr := s.Config.PrinterFor(j.Layout, j.Printer)
+	if perr != nil {
+		return
+	}
+	h := PrinterHealth{Name: name, Status: "ok"}
+	if err != nil {
+		h.Status, h.Error = "error", err.Error()
+	}
+	s.healthMu.Lock()
+	defer s.healthMu.Unlock()
+	if s.health == nil {
+		s.health = map[string]PrinterHealth{}
+	}
+	s.health[name] = h
+}
+
+// Health lists every configured printer with its last outcome, sorted by name.
+func (s *Service) Health() []PrinterHealth {
+	s.healthMu.Lock()
+	defer s.healthMu.Unlock()
+	names := make([]string, 0, len(s.Config.Printers))
+	for n := range s.Config.Printers {
+		names = append(names, n)
+	}
+	sort.Strings(names)
+	out := make([]PrinterHealth, 0, len(names))
+	for _, n := range names {
+		h, ok := s.health[n]
+		if !ok {
+			h = PrinterHealth{Name: n, Status: "unknown"}
+		}
+		out = append(out, h)
+	}
+	return out
 }
 
 // Gate is gate for other endpoints served next to the print endpoint (same origins and token).
