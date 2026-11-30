@@ -6,7 +6,7 @@ import (
 )
 
 // Decode renders an ESC/POS byte stream as plain text, the way the paper would read: commands it knows are dropped or
-// shown as markers ([CUT], [LACI], [QR ...]), double width text is shown as is. It is what the printer simulator shows
+// shown as markers ([POTONG], [LACI], [QR ...], [GAMBAR wxh] per raster band), double width text is shown as is. It is what the printer simulator shows
 // and what tests compare. Unknown ESC or GS commands become [ESC x] / [GS x] so nothing is silently lost.
 func Decode(b []byte) string {
 	var out strings.Builder
@@ -20,7 +20,7 @@ func Decode(b []byte) string {
 			switch b[i+1] {
 			case '@':
 				i++
-			case 'a', 'E', '!', 'M', '-', 'd':
+			case 'a', 'E', '!', 'M', '-', 'd', 't':
 				i += 2
 			case 'p':
 				out.WriteString("[LACI]\n")
@@ -36,6 +36,14 @@ func Decode(b []byte) string {
 			switch b[i+1] {
 			case '!':
 				i += 2
+			case 'v':
+				// GS v 0 m xL xH yL yH [data]: a raster image band
+				if i+7 >= len(b) {
+					return out.String()
+				}
+				w, h := int(b[i+4])+int(b[i+5])*256, int(b[i+6])+int(b[i+7])*256
+				fmt.Fprintf(&out, "[GAMBAR %dx%d]\n", w*8, h)
+				i = min(i+7+w*h, len(b)-1)
 			case 'V':
 				out.WriteString("[POTONG]\n")
 				if i+2 < len(b) && (b[i+2] == 65 || b[i+2] == 66) {

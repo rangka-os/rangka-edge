@@ -1,10 +1,12 @@
 // Package escpos builds ESC/POS byte streams for thermal receipt printers (Epson TM, and the common 58 mm and 80 mm
 // printers that follow the same command set) and decodes them back to text for the printer simulator and tests.
 //
-// Only the commands every ESC/POS printer understands are used: initialise, alignment, emphasis, character size,
-// line feeds, QR code (GS ( k, model 2), partial cut and the drawer kick. Text goes out as printable ASCII: the
-// printer's default code page differs between models, so letters outside ASCII are folded to their base letter and
-// anything else becomes '?'. Receipts in Bahasa Indonesia need nothing more.
+// The commands used are those every ESC/POS printer understands: initialise, alignment, emphasis, character size,
+// line feeds, QR code (GS ( k, model 2), raster images (GS v 0, for a logo, and a QR code on printers without the
+// native command), partial cut and the drawer kick. Text goes out as printable ASCII by default: the printer's
+// default code page differs between models, so letters outside ASCII are folded to their base letter and anything
+// else becomes '?'. Receipts in Bahasa Indonesia need nothing more; a printer known to hold PC858 can take CodePage
+// to print accents (crème brûlée) as they are.
 package escpos
 
 import (
@@ -38,6 +40,7 @@ type Builder struct {
 	buf  bytes.Buffer
 	cols int
 	wide bool
+	enc  map[rune]byte // the selected code page's letters above ASCII; nil folds them to ASCII
 }
 
 // New starts a job for a printer with cols columns in font A and initialises the printer (ESC @).
@@ -86,7 +89,7 @@ func (b *Builder) Size(doubleWidth, doubleHeight bool) *Builder {
 
 // Line prints text and a line feed. Text longer than a line wraps at spaces (or hard, for one long word).
 func (b *Builder) Line(text string) *Builder {
-	for _, l := range Wrap(Clean(text), b.Cols()) {
+	for _, l := range Wrap(cleanWith(text, b.enc), b.Cols()) {
 		b.buf.WriteString(l)
 		b.buf.WriteByte(lf)
 	}
@@ -96,7 +99,7 @@ func (b *Builder) Line(text string) *Builder {
 // Pair prints left and right on one line, right flush to the margin (an amount next to its label). When both do not
 // fit, left wraps and right goes on its own line(s), flush right.
 func (b *Builder) Pair(left, right string) *Builder {
-	left, right = Clean(left), Clean(right)
+	left, right = cleanWith(left, b.enc), cleanWith(right, b.enc)
 	w := b.Cols()
 	if len(left)+1+len(right) <= w {
 		b.buf.WriteString(left + strings.Repeat(" ", w-len(left)-len(right)) + right)
@@ -188,7 +191,10 @@ func init() {
 
 // Clean folds text to printable ASCII: accents dropped (é -> e), tabs and newlines become spaces, emoji and their
 // joiners dropped with the space they leave ("Nasi 🍚 goreng" prints "Nasi goreng"), other runes '?'.
-func Clean(s string) string {
+func Clean(s string) string { return cleanWith(s, nil) }
+
+// cleanWith is Clean with the letters of a selected code page kept as their byte in that page.
+func cleanWith(s string, enc map[rune]byte) string {
 	out := make([]byte, 0, len(s))
 	dropped := false // the last rune was an emoji: the space it leaves behind is not doubled
 	for _, r := range s {
@@ -200,7 +206,9 @@ func Clean(s string) string {
 			continue
 		}
 		var c byte
-		if f, ok := fold[r]; ok {
+		if e, ok := enc[r]; ok {
+			c = e
+		} else if f, ok := fold[r]; ok {
 			c = f
 		} else {
 			switch {
