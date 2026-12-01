@@ -12,6 +12,12 @@ import (
 	"time"
 )
 
+// Wake goes out before every job to a printer (not to a plain file): 128 NUL bytes, which ESC/POS printers ignore.
+// A Panda PRJ-58B (Rongta RPP210A) on USB drops the first packet it receives after being idle (about 64 bytes): a
+// receipt lost its first lines, and a logo whose GS v 0 header was in that packet printed as stray characters. The
+// preamble is what gets lost instead (F&B pilot printer test, 1 Dec 2026).
+var Wake = make([]byte, 128)
+
 // Printer sends one print job (raw ESC/POS bytes) to a device.
 type Printer interface {
 	Print(ctx context.Context, job []byte) error
@@ -75,6 +81,7 @@ func (p *tcpPrinter) Print(ctx context.Context, job []byte) error {
 		deadline = dl
 	}
 	_ = conn.SetWriteDeadline(deadline)
+	job = append(append([]byte(nil), Wake...), job...)
 	for len(job) > 0 {
 		n, err := conn.Write(job)
 		if err != nil {
@@ -107,10 +114,11 @@ func (p *filePrinter) String() string { return "file:" + p.path }
 // after the job, so a printer that died mid-receipt fails the job. A printer that never answers status queries takes
 // file:/dev/...?status=0.
 func (p *filePrinter) Print(ctx context.Context, job []byte) error {
-	if p.status {
-		if fi, err := os.Stat(p.path); err == nil && fi.Mode()&os.ModeCharDevice != 0 {
+	if fi, err := os.Stat(p.path); err == nil && fi.Mode()&os.ModeCharDevice != 0 {
+		if p.status {
 			return p.printChecked(ctx, job)
 		}
+		job = append(append([]byte(nil), Wake...), job...) // a device, not an archive file
 	}
 	f, err := os.OpenFile(p.path, os.O_WRONLY|os.O_APPEND|os.O_CREATE, 0o644)
 	if err != nil {
@@ -150,6 +158,9 @@ func (p *filePrinter) printChecked(ctx context.Context, job []byte) error {
 // that stops answering after the bytes went out fails with ErrMayHavePrinted: the receipt may be on paper, so the
 // caller must not send it again on its own (a second receipt), only on the cashier's say, as a copy.
 func PrintChecked(ctx context.Context, rw io.ReadWriter, job []byte, timeout time.Duration) error {
+	if _, err := rw.Write(Wake); err != nil {
+		return err
+	}
 	if err := Ready(ctx, rw, timeout); err != nil {
 		return err
 	}

@@ -1,6 +1,7 @@
 package transport
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"io"
@@ -41,7 +42,8 @@ func TestTCPPrinterSendsWholeJob(t *testing.T) {
 	}
 	select {
 	case b := <-got:
-		if len(b) != len(job) || b[12345] != job[12345] {
+		// the wake preamble, then the whole job
+		if len(b) != len(Wake)+len(job) || !bytes.Equal(b[:len(Wake)], Wake) || !bytes.Equal(b[len(Wake):], job) {
 			t.Fatalf("got %d bytes", len(b))
 		}
 	case <-time.After(5 * time.Second):
@@ -228,5 +230,26 @@ func TestStatusOffValues(t *testing.T) {
 	p, _ := OpenPrinter("file:/dev/cu.x?status=1")
 	if !p.(*filePrinter).status {
 		t.Error("status=1 turns the check off")
+	}
+}
+
+// PrintChecked wakes the printer before it asks for status; a plain file gets the job without the preamble.
+func TestWakePreamble(t *testing.T) {
+	if len(Wake) != 128 || bytes.Count(Wake, []byte{0}) != 128 {
+		t.Fatal("Wake is 128 NUL bytes")
+	}
+	a, b := net.Pipe()
+	defer a.Close()
+	defer b.Close()
+	first := make(chan []byte, 1)
+	go func() {
+		buf := make([]byte, 131)
+		io.ReadFull(b, buf)
+		first <- buf
+	}()
+	go PrintChecked(context.Background(), a, []byte("x"), 100*time.Millisecond)
+	got := <-first
+	if !bytes.Equal(got[:128], Wake) || !bytes.Equal(got[128:], dleEOT1) {
+		t.Fatalf("first bytes % x", got)
 	}
 }
