@@ -17,6 +17,7 @@ import (
 
 	"github.com/rangka-os/rangka-edge/internal/escpos"
 	"github.com/rangka-os/rangka-edge/internal/printdoc"
+	"github.com/rangka-os/rangka-edge/internal/printsvc"
 	"github.com/rangka-os/rangka-edge/internal/queue"
 	"github.com/rangka-os/rangka-edge/internal/transport"
 )
@@ -46,6 +47,9 @@ func (c *cli) print() func([]string) int {
 	drawer := c.fs.Bool("drawer", false, "receipt: open the cash drawer after printing")
 	jobID := c.fs.String("job", "", "job id for the event key (default: layout, record and print time)")
 	preview := c.fs.Bool("preview", false, "print the text the paper would show to stdout instead of sending it")
+	logo := c.fs.String("logo", "", "receipt: a PNG printed above the business name")
+	qrImage := c.fs.Bool("qr-image", false, "draw QR codes as images (printers without the native QR command)")
+	codePage := c.fs.String("code-page", "", "a code page the printer holds and its ESC t number, e.g. pc858:19")
 	return func(args []string) int {
 		if len(args) != 1 {
 			return c.usage("give one job file, or - for stdin")
@@ -76,7 +80,15 @@ func (c *cli) print() func([]string) int {
 		if job.PrintedAt == "" {
 			job.PrintedAt = now.Format(time.RFC3339)
 		}
-		out, err := printdoc.Render(job, *cols)
+		qrMode := ""
+		if *qrImage {
+			qrMode = "image"
+		}
+		opts, err := printsvc.Config{Logo: *logo, QR: qrMode, CodePage: *codePage}.Options()
+		if err != nil {
+			return c.fail("%v", err)
+		}
+		out, err := printdoc.RenderWith(job, *cols, opts)
 		if err != nil {
 			return c.usage("%v", err)
 		}

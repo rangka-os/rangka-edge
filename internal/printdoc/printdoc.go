@@ -10,6 +10,7 @@ package printdoc
 import (
 	"encoding/json"
 	"fmt"
+	"image"
 	"math"
 	"strconv"
 	"strings"
@@ -40,6 +41,8 @@ type Job struct {
 	Time       string         `json:"time"`        // receipt: the sale's local time "12.41"; else read from doc.sold_at
 	Table      string         `json:"table"`       // receipt: the table's label; else doc.table
 	Drawer     bool           `json:"drawer"`      // receipt: kick the cash drawer (a cash payment)
+	QR         string         `json:"qr"`          // receipt: a code to scan (a QRIS payload to pay a bill), printed after the payments
+	QRLabel    string         `json:"qr_label"`    // receipt: the line above the code ("Scan untuk bayar")
 	Copy       bool           `json:"copy"`        // a reprint: prints SALINAN
 }
 
@@ -70,23 +73,63 @@ func ParseJob(raw []byte) (Job, error) {
 	return j, nil
 }
 
-// Render lays out the job for a printer with cols columns.
-func Render(j Job, cols int) ([]byte, error) {
+// Options are what a printer brings to a layout, set where the printer is configured (rangka-edge serve, print
+// flags): never by the job, so a screen cannot make a printer do what it cannot.
+type Options struct {
+	Logo      image.Image // receipt: printed above the business name, at most half the paper wide
+	QRImage   bool        // draw QR codes as raster images (printers without the native GS ( k command)
+	CodePage  string      // a code page the printer holds ("pc858"); empty folds letters to ASCII
+	CodePageN byte        // the printer's ESC t number for CodePage (19 for PC858 on Epson and most compatibles)
+}
+
+// Render lays out the job for a printer with cols columns and no options.
+func Render(j Job, cols int) ([]byte, error) { return RenderWith(j, cols, Options{}) }
+
+// RenderWith lays out the job for a printer with cols columns and the printer's options.
+func RenderWith(j Job, cols int, o Options) ([]byte, error) {
 	switch j.Layout {
 	case "", "receipt":
-		return Receipt(j, cols), nil
+		return ReceiptWith(j, cols, o)
 	case "kitchen":
-		return Kitchen(j, cols), nil
+		return KitchenWith(j, cols, o)
 	}
 	return nil, fmt.Errorf("unknown layout %q (receipt, kitchen)", j.Layout)
 }
 
-// Receipt is the cashier receipt of a pos_sale. Its amounts follow the HTML print format pos_receipt of module pos
+func start(cols int, o Options) (*escpos.Builder, error) {
+	b := escpos.New(cols)
+	if o.CodePage != "" {
+		if err := b.CodePage(o.CodePage, o.CodePageN); err != nil {
+			return nil, err
+		}
+	}
+	return b, nil
+}
+
+// Receipt is the cashier receipt of a pos_sale with no printer options.
+func Receipt(j Job, cols int) []byte {
+	b, _ := ReceiptWith(j, cols, Options{})
+	return b
+}
+
+// Kitchen is the kitchen ticket of a pos_sale with no printer options.
+func Kitchen(j Job, cols int) []byte {
+	b, _ := KitchenWith(j, cols, Options{})
+	return b
+}
+
+// ReceiptWith is the cashier receipt of a pos_sale. Its amounts follow the HTML print format pos_receipt of module pos
 // (same lines, same words, same order): line options and promos under each line, then subtotal, bill promos and
 // discounts, service charge, PBJT, rounding, the total, payments and change, so the paper adds up to the total.
-func Receipt(j Job, cols int) []byte {
+func ReceiptWith(j Job, cols int, o Options) ([]byte, error) {
 	d := j.Doc
-	b := escpos.New(cols)
+	b, err := start(cols, o)
+	if err != nil {
+		return nil, err
+	}
+	if o.Logo != nil {
+		b.Image(o.Logo, b.Dots()/2)
+	}
 	b.Align(escpos.Center)
 	if j.Header.Name != "" {
 		b.Bold(true).Size(true, false).Line(j.Header.Name).Size(false, false).Bold(false)
@@ -249,6 +292,17 @@ func Receipt(j Job, cols int) []byte {
 	if v := num(d["change_amount"]); v != 0 {
 		b.Pair("Kembalian", Rupiah(v))
 	}
+	if escpos.QRFits(j.QR, o.QRImage) {
+		b.Align(escpos.Center)
+		if j.QRLabel != "" {
+			b.Line(j.QRLabel)
+		}
+		if o.QRImage {
+			b.QRImage(j.QR)
+		} else {
+			b.QR(j.QR)
+		}
+	}
 	b.Align(escpos.Center).Bold(true)
 	switch str(d["docstatus"]) {
 	case "0":
@@ -269,7 +323,7 @@ func Receipt(j Job, cols int) []byte {
 	if j.Drawer && str(d["docstatus"]) == "1" && !j.Copy {
 		b.OpenDrawer()
 	}
-	return b.Bytes()
+	return b.Bytes(), nil
 }
 
 // optLabel is an option's name on paper: its label, else its record name.
@@ -352,10 +406,13 @@ func truthy(v any) bool {
 	return num(v) != 0
 }
 
-// Kitchen is the kitchen ticket of a pos_sale: what to make, big enough to read from the stove, no prices.
-func Kitchen(j Job, cols int) []byte {
+// KitchenWith is the kitchen ticket of a pos_sale: what to make, big enough to read from the stove, no prices.
+func KitchenWith(j Job, cols int, o Options) ([]byte, error) {
 	d := j.Doc
-	b := escpos.New(cols)
+	b, err := start(cols, o)
+	if err != nil {
+		return nil, err
+	}
 	b.Align(escpos.Center).Bold(true).Size(true, true)
 	station := j.Station
 	if station == "" {
@@ -399,7 +456,7 @@ func Kitchen(j Job, cols int) []byte {
 	}
 	b.Rule('=')
 	b.Feed(3).Cut()
-	return b.Bytes()
+	return b.Bytes(), nil
 }
 
 func rows(v any) []map[string]any {

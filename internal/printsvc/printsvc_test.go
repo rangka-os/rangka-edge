@@ -6,8 +6,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"image"
+	"image/png"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -333,5 +336,25 @@ func TestMayHavePrintedNotRetried(t *testing.T) {
 	}
 	if len(*evs) != 1 || (*evs)[0].Kind != "print.failed" {
 		t.Fatalf("events: %+v", *evs)
+	}
+}
+
+func TestConfigOptions(t *testing.T) {
+	dir := t.TempDir()
+	logo := filepath.Join(dir, "logo.png")
+	f, _ := os.Create(logo)
+	png.Encode(f, image.NewGray(image.Rect(0, 0, 10, 10)))
+	f.Close()
+	o, err := Config{Logo: logo, QR: "image", CodePage: "pc858:19"}.Options()
+	if err != nil || o.Logo == nil || !o.QRImage || o.CodePage != "pc858" || o.CodePageN != 19 {
+		t.Fatalf("options %+v %v", o, err)
+	}
+	for _, c := range []Config{{QR: "laser"}, {CodePage: "pc858"}, {CodePage: "cp999:1"}, {CodePage: "pc858:300"}, {Logo: filepath.Join(dir, "none.png")}} {
+		if _, err := c.Options(); err == nil {
+			t.Errorf("%+v accepted", c)
+		}
+		if _, err := New(t.TempDir(), c, token); err == nil {
+			t.Errorf("New accepts %+v", c)
+		}
 	}
 }

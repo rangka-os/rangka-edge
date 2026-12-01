@@ -16,6 +16,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"image/png"
 	"io"
 	"net/http"
 	"os"
@@ -23,6 +24,7 @@ import (
 	"regexp"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -46,10 +48,49 @@ var jobIDRe = regexp.MustCompile(`^[A-Za-z0-9._:@/-]{1,200}$`)
 // Config is the outlet's local print setup: printer names to addresses, layouts to printer names, and the site
 // origins allowed to print. It lives on the Edge (printers.json), never in .rk files (contract 0045 §3).
 type Config struct {
-	Printers map[string]string `json:"printers"` // kasir -> tcp://192.168.1.50:9100
-	Layouts  map[string]string `json:"layouts"`  // receipt -> kasir, kitchen -> dapur
-	Origins  []string          `json:"origins"`  // https://tahu-contoh.juragan.id
-	Cols     int               `json:"cols"`     // 48 (80 mm, default) or 32 (58 mm)
+	Printers map[string]string `json:"printers"`  // kasir -> tcp://192.168.1.50:9100
+	Layouts  map[string]string `json:"layouts"`   // receipt -> kasir, kitchen -> dapur
+	Origins  []string          `json:"origins"`   // https://tahu-contoh.juragan.id
+	Cols     int               `json:"cols"`      // 48 (80 mm, default) or 32 (58 mm)
+	Logo     string            `json:"logo"`      // a PNG on this computer printed above the receipt's business name
+	QR       string            `json:"qr"`        // "native" (GS ( k, default) or "image" for printers without it
+	CodePage string            `json:"code_page"` // "pc858:19": a code page the printers hold and its ESC t number
+}
+
+// Options are the printer options of the config: the logo read once, the QR mode and the code page.
+func (c Config) Options() (printdoc.Options, error) {
+	var o printdoc.Options
+	switch c.QR {
+	case "", "native":
+	case "image":
+		o.QRImage = true
+	default:
+		return o, fmt.Errorf("qr %q: native or image", c.QR)
+	}
+	if c.CodePage != "" {
+		name, num, ok := strings.Cut(c.CodePage, ":")
+		n, err := strconv.Atoi(num)
+		if !ok || err != nil || n < 0 || n > 255 {
+			return o, fmt.Errorf("code_page %q: want name:number, e.g. pc858:19", c.CodePage)
+		}
+		if err := escpos.New(escpos.Cols58).CodePage(name, byte(n)); err != nil {
+			return o, err
+		}
+		o.CodePage, o.CodePageN = name, byte(n)
+	}
+	if c.Logo != "" {
+		f, err := os.Open(c.Logo)
+		if err != nil {
+			return o, fmt.Errorf("logo: %w", err)
+		}
+		defer f.Close()
+		img, err := png.Decode(f)
+		if err != nil {
+			return o, fmt.Errorf("logo %s: %w", c.Logo, err)
+		}
+		o.Logo = img
+	}
+	return o, nil
 }
 
 // PrinterFor picks the printer of a job: the one it names, else its layout's, else the only printer.
@@ -115,6 +156,8 @@ type Service struct {
 	Retry    func(attempt int) time.Duration              // wait before the next try; default 2s, 4s, 8s ...
 	Now      func() time.Time
 
+	opts printdoc.Options // from Config, read at New
+
 	mu   sync.Mutex
 	wake chan struct{}
 
@@ -132,7 +175,11 @@ func New(dir string, cfg Config, token string) (*Service, error) {
 	if cfg.Cols == 0 {
 		cfg.Cols = escpos.Cols80
 	}
-	return &Service{Dir: dir, Config: cfg, Token: token, wake: make(chan struct{}, 1)}, nil
+	opts, err := cfg.Options()
+	if err != nil {
+		return nil, err
+	}
+	return &Service{Dir: dir, Config: cfg, Token: token, opts: opts, wake: make(chan struct{}, 1)}, nil
 }
 
 func (s *Service) now() time.Time {
@@ -312,7 +359,7 @@ func (s *Service) print(ctx context.Context, j Job) error {
 	if pj.PrintedAt == "" {
 		pj.PrintedAt = j.Received.Format(time.RFC3339)
 	}
-	out, err := printdoc.Render(pj, s.Config.Cols)
+	out, err := printdoc.RenderWith(pj, s.Config.Cols, s.opts)
 	if err != nil {
 		return err
 	}

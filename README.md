@@ -107,6 +107,14 @@ curl -s -H "Authorization: Bearer $(cat "$RANGKA_EDGE_DIR/print-token")" -d @job
   start in `<dir>/print-token`, mode 0600), and a browser `Origin` must be exactly one of `--origin` (https, or http
   on localhost, 127.0.0.1 or [::1]); preflights answer CORS and Chrome's private network access. The printer map lives on the Edge
   (`<dir>/printers.json` with `printers`, `layouts`, `origins`, `cols`, plus the flags), never in `.rk` files.
+- Printer options in the same `printers.json` (also `print --logo --qr-image --code-page`):
+  - `logo`: a PNG on this computer printed above the receipt's business name, half the paper wide (`GS v 0` raster,
+    mid-grey threshold, transparent as white);
+  - `qr`: `native` (default, `GS ( k`) or `image` for printers without the native command. A job's `qr` (e.g. a QRIS
+    payload to pay a bill) prints after the payments under `qr_label`. The image is drawn by `internal/qrcode`, a
+    standard-library encoder checked against zxing-cpp (`internal/qrcode/testdata/verify_decode.py`);
+  - `code_page`: `pc858:19` prints accents as they are on a printer holding PC858 at `ESC t 19`; without it letters
+    fold to ASCII (`é` → `e`), which every printer prints.
 - Open for Dede (0045): the screen talking to localhost versus the kernel relaying print jobs through edge-sync.
 
 ## Reference data (pull)
