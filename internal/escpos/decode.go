@@ -6,7 +6,7 @@ import (
 )
 
 // Decode renders an ESC/POS byte stream as plain text, the way the paper would read: commands it knows are dropped or
-// shown as markers ([POTONG], [LACI], [QR ...], [GAMBAR wxh] per raster band), double width text is shown as is. It is what the printer simulator shows
+// shown as markers ([POTONG], [LACI], [QR ...], [GAMBAR wxh] per image), double width text is shown as is. It is what the printer simulator shows
 // and what tests compare. Unknown ESC or GS commands become [ESC x] / [GS x] so nothing is silently lost.
 func Decode(b []byte) string {
 	var out strings.Builder
@@ -41,9 +41,15 @@ func Decode(b []byte) string {
 				if i+7 >= len(b) {
 					return out.String()
 				}
-				w, h := int(b[i+4])+int(b[i+5])*256, int(b[i+6])+int(b[i+7])*256
+				// consecutive bands of the same width are one image
+				w, h := int(b[i+4])+int(b[i+5])*256, 0
+				for i+7 < len(b) && b[i] == gs && b[i+1] == 'v' && b[i+2] == '0' && int(b[i+4])+int(b[i+5])*256 == w {
+					bh := int(b[i+6]) + int(b[i+7])*256
+					h += bh
+					i += 8 + w*bh
+				}
 				fmt.Fprintf(&out, "[GAMBAR %dx%d]\n", w*8, h)
-				i = min(i+7+w*h, len(b)-1)
+				i = min(i, len(b)) - 1
 			case 'V':
 				out.WriteString("[POTONG]\n")
 				if i+2 < len(b) && (b[i+2] == 65 || b[i+2] == 66) {
