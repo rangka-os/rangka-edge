@@ -41,6 +41,11 @@ func Decode(b []byte) string {
 				if i+7 >= len(b) {
 					return out.String()
 				}
+				if b[i+2] != '0' { // not GS v 0: shown as unknown, as any other GS command
+					fmt.Fprintf(&out, "[GS %q]", b[i+1])
+					i++
+					continue
+				}
 				// consecutive bands of the same width are one image
 				w, h := int(b[i+4])+int(b[i+5])*256, 0
 				for i+7 < len(b) && b[i] == gs && b[i+1] == 'v' && b[i+2] == '0' && int(b[i+4])+int(b[i+5])*256 == w {

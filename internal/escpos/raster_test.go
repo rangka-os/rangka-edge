@@ -128,3 +128,15 @@ func TestQRFits(t *testing.T) {
 		t.Fatal("QRFits")
 	}
 }
+
+func TestDecodeNeverHangs(t *testing.T) {
+	if got := Decode([]byte{gs, 'v', '1', 0, 0, 0, 0, 0, 'A'}); !strings.Contains(got, "[GS 'v']") {
+		t.Fatalf("GS v 1: %q", got)
+	}
+}
+
+func FuzzDecode(f *testing.F) {
+	f.Add([]byte{gs, 'v', '1', 0, 0, 0, 0, 0, 'A'})
+	f.Add(New(Cols58).QRImage("STRK-1").Bytes())
+	f.Fuzz(func(t *testing.T, b []byte) { Decode(b) })
+}
