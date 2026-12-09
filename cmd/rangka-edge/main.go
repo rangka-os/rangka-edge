@@ -44,6 +44,9 @@ Usage:
   rangka-edge print [--printer tcp://host:9100|file:/path] [--layout receipt|kitchen] [--cols 48|32]
                     [--station <name>] [--outlet-name <name>] [--copy] [--drawer] [--job <id>] [--preview] <job.json|->
                                     print a pos_sale as a receipt or kitchen ticket (ESC/POS)
+  rangka-edge print-test [--printer tcp://host:9100|file:/path] [--cols 48|32] [--logo <png>] [--code-page pc858]
+                    [--qr <payload>] [--preview]
+                                    print a test page: logo, code page and the same QRIS as a native QR and an image
   rangka-edge printer-sim [--listen 127.0.0.1:9100] [--out <dir>] [--once]   network printer simulator
   rangka-edge serve [--listen 127.0.0.1:9180] [--printer name=tcp://host:9100 ...] [--route receipt|kitchen=name ...]
                     [--origin https://<site> ...] [--cols 48|32]
@@ -76,7 +79,7 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	case "devices":
 		fmt.Fprintln(stderr, "rangka-edge devices: not implemented yet")
 		return 1
-	case "register", "enqueue", "status", "flush", "run", "pull", "dev-kernel", "print", "printer-sim", "serve":
+	case "register", "enqueue", "status", "flush", "run", "pull", "dev-kernel", "print", "print-test", "printer-sim", "serve":
 	default:
 		fmt.Fprintf(stderr, "unknown command %q\n\n%s", cmd, usageText)
 		return 2
@@ -104,6 +107,8 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		do = c.devKernel()
 	case "print":
 		do = c.print()
+	case "print-test":
+		do = c.printTest()
 	case "printer-sim":
 		do = c.printerSim()
 	case "serve":
