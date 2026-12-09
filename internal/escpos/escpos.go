@@ -3,15 +3,17 @@
 //
 // The commands used are those every ESC/POS printer understands: initialise, alignment, emphasis, character size,
 // line feeds, QR code (GS ( k, model 2), raster images (GS v 0, for a logo, and a QR code on printers without the
-// native command), partial cut and the drawer kick. Text goes out as printable ASCII by default: the printer's
-// default code page differs between models, so letters outside ASCII are folded to their base letter and anything
-// else becomes '?'. Receipts in Bahasa Indonesia need nothing more; a printer known to hold PC858 can take CodePage
-// to print accents (crème brûlée) as they are.
+// native command or too long for it), code page selection (ESC t), partial cut and the drawer kick. Text goes out as
+// printable ASCII by default: the printer's default code page differs between models, so letters outside ASCII are
+// folded to their base letter and anything else becomes '?'. Receipts in Bahasa Indonesia need nothing more; a
+// printer known to hold PC437, PC850, PC858 or WPC1252 can take CodePage to print accents (crème brûlée) as they are.
 package escpos
 
 import (
 	"bytes"
 	"strings"
+
+	"github.com/rangka-os/rangka-edge/internal/qrcode"
 )
 
 // Columns per line in font A: 48 on 80 mm paper (576 dots / 12), 32 on 58 mm (384 dots / 12).
@@ -135,22 +137,38 @@ func (b *Builder) Feed(n int) *Builder {
 	return b
 }
 
-// QR prints data as a QR code (model 2, module size 6, error correction M), centred. Empty data or data over
-// 700 bytes prints nothing.
+// QR prints data as a QR code with the printer's own command (GS ( k: model 2, error correction M), centred. Modules
+// are 6 dots, or as many as let the symbol and its 4-module quiet zone fit the paper (a long QRIS payload on 58 mm
+// paper), at least 1. Data over 700 bytes, which overruns the receive buffer of common 58 mm printers, prints as a
+// raster image instead (QRImage). Empty data or data too long for any QR code prints nothing.
 func (b *Builder) QR(data string) *Builder {
-	if data == "" || len(data) > nativeQRMax {
+	if data == "" {
+		return b
+	}
+	if len(data) > nativeQRMax {
+		return b.QRImage(data)
+	}
+	c, err := qrcode.Encode([]byte(data), qrcode.M)
+	if err != nil {
 		return b
 	}
 	n := len(data) + 3
 	b.Align(Center)
-	b.buf.Write([]byte{gs, '(', 'k', 4, 0, 49, 65, 50, 0}) // model 2
-	b.buf.Write([]byte{gs, '(', 'k', 3, 0, 49, 67, 6})     // module size
-	b.buf.Write([]byte{gs, '(', 'k', 3, 0, 49, 69, 49})    // error correction M
+	b.buf.Write([]byte{gs, '(', 'k', 4, 0, 49, 65, 50, 0})                                  // model 2
+	b.buf.Write([]byte{gs, '(', 'k', 3, 0, 49, 67, byte(NativeQRModule(c.Size, b.Dots()))}) // module size
+	b.buf.Write([]byte{gs, '(', 'k', 3, 0, 49, 69, 49})                                     // error correction M
 	b.buf.Write([]byte{gs, '(', 'k', byte(n % 256), byte(n / 256), 49, 80, 48})
 	b.buf.WriteString(data)
 	b.buf.Write([]byte{gs, '(', 'k', 3, 0, 49, 81, 48}) // print
 	b.buf.WriteByte(lf)
 	return b
+}
+
+// NativeQRModule is the module size (dots) QR asks the printer for: 6, or the largest that fits a symbol of size
+// modules plus its quiet zone in dots, at least 1. The printer may pick a smaller symbol than this package's
+// byte-mode encoder for the same data (alphanumeric mode), never a larger one, so the code always fits.
+func NativeQRModule(size, dots int) int {
+	return max(1, min(6, dots/(size+8)))
 }
 
 // Cut feeds past the tear bar and cuts the paper, leaving a small hinge (GS V 66 n).

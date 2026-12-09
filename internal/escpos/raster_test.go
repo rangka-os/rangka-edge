@@ -108,6 +108,45 @@ func TestCodePage(t *testing.T) {
 	if err := New(Cols58).CodePage("cp437", 0); err == nil {
 		t.Fatal("unknown code page accepted")
 	}
+	// each page against bytes read off its chart; a letter a page lacks still folds
+	for _, c := range []struct {
+		page, text string
+		n          byte
+		want       string
+	}{
+		{"pc437", "é ñ ü € ã", 0, "\x82 \xa4 \x81 ? a"},
+		{"pc850", "é ñ ü € ã Ø", 2, "\x82 \xa4 \x81 ? \xc6 \x9d"},
+		{"pc858", "é € ı", 19, "\x82 \xd5 ?"},
+		{"wpc1252", "é ñ € ã “ok” – Ø", 16, "\xe9 \xf1 \x80 \xe3 \x93ok\x94 \x96 \xd8"},
+	} {
+		n, ok := CodePageNumber(c.page)
+		if !ok || n != c.n {
+			t.Errorf("%s: ESC t %d %v, want %d", c.page, n, ok, c.n)
+		}
+		b := New(Cols80)
+		if err := b.CodePage(c.page, n); err != nil {
+			t.Fatal(err)
+		}
+		b.Line(c.text)
+		if got, want := string(b.Bytes()[5:]), c.want+"\n"; got != want {
+			t.Errorf("%s: % x, want % x", c.page, got, want)
+		}
+	}
+	if _, ok := CodePageNumber("cp999"); ok {
+		t.Error("CodePageNumber of an unknown page")
+	}
+	if got := strings.Join(CodePages(), ","); got != "pc437,pc850,pc858,wpc1252" {
+		t.Errorf("CodePages %s", got)
+	}
+	for name, p := range codePages {
+		seen := map[byte]bool{}
+		for r, c := range p.runes {
+			if r < 0x80 || c < 0x80 || seen[c] {
+				t.Errorf("%s: %U -> %#x", name, r, c)
+			}
+			seen[c] = true
+		}
+	}
 	if got := Decode([]byte("\x1bt\x13ok\n")); got != "ok\n" {
 		t.Fatalf("decode skips ESC t: %q", got)
 	}
@@ -124,7 +163,7 @@ func TestImageSemiTransparent(t *testing.T) {
 }
 
 func TestQRFits(t *testing.T) {
-	if QRFits("", false) || !QRFits("abc", false) || QRFits(strings.Repeat("x", 701), false) || !QRFits(strings.Repeat("x", 701), true) || QRFits(strings.Repeat("x", 3000), true) {
+	if QRFits("") || !QRFits("abc") || !QRFits(strings.Repeat("x", 701)) || !QRFits(strings.Repeat("x", 2331)) || QRFits(strings.Repeat("x", 2332)) {
 		t.Fatal("QRFits")
 	}
 }

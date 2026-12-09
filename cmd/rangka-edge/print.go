@@ -49,7 +49,7 @@ func (c *cli) print() func([]string) int {
 	preview := c.fs.Bool("preview", false, "print the text the paper would show to stdout instead of sending it")
 	logo := c.fs.String("logo", "", "receipt: a PNG printed above the business name")
 	qrImage := c.fs.Bool("qr-image", false, "draw QR codes as images (printers without the native QR command)")
-	codePage := c.fs.String("code-page", "", "a code page the printer holds and its ESC t number, e.g. pc858:19")
+	codePage := c.fs.String("code-page", "", "a code page the printer holds (pc437, pc850, pc858, wpc1252), with its ESC t number when not Epson's, e.g. pc858:19")
 	return func(args []string) int {
 		if len(args) != 1 {
 			return c.usage("give one job file, or - for stdin")

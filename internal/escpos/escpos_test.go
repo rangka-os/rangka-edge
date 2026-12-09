@@ -74,8 +74,43 @@ func TestQRRoundTrip(t *testing.T) {
 	if !strings.Contains(got, "[QR "+data+"]") {
 		t.Fatalf("qr not decoded: %q", got)
 	}
-	if out := New(Cols80).QR(strings.Repeat("x", 701)).Bytes(); len(out) != 2 {
-		t.Fatalf("over-long QR printed %d bytes", len(out))
+	// past the native limit the code still prints, as a raster image
+	if got := Decode(New(Cols80).QR(strings.Repeat("x", 701)).Bytes()); strings.Contains(got, "[QR ") || !strings.Contains(got, "[GAMBAR ") {
+		t.Fatalf("over-long QR not drawn as an image: %q", got)
+	}
+	if out := New(Cols80).QR(strings.Repeat("x", 3000)).Bytes(); len(out) != 2 {
+		t.Fatalf("QR beyond any version printed %d bytes", len(out))
+	}
+	if out := New(Cols80).QR("").Bytes(); len(out) != 2 {
+		t.Fatalf("empty QR printed %d bytes", len(out))
+	}
+}
+
+// The native module size keeps the symbol and its quiet zone on the paper: a dynamic QRIS of about 300 bytes is a
+// version 13 symbol (69 modules), 6 dots a module on 80 mm paper (462 of 576 dots) but 4 on 58 mm (308 of 384).
+func TestQRNativeModuleFitsPaper(t *testing.T) {
+	data := strings.Repeat("0123456789", 30)
+	module := func(cols int) byte {
+		b := New(cols).QR(data).Bytes()
+		i := bytes.Index(b, []byte{gs, '(', 'k', 3, 0, 49, 67})
+		if i < 0 {
+			t.Fatalf("no module size command in % x", b)
+		}
+		return b[i+7]
+	}
+	if m := module(Cols80); m != 6 {
+		t.Errorf("80 mm module %d, want 6", m)
+	}
+	if m := module(Cols58); m != 4 {
+		t.Errorf("58 mm module %d, want 4", m)
+	}
+	if m := module(Cols58); int(m)*(69+8) > 384 {
+		t.Errorf("58 mm symbol %d dots wider than the paper", int(m)*(69+8))
+	}
+	for _, c := range []struct{ size, dots, want int }{{21, 384, 6}, {57, 384, 5}, {177, 384, 2}, {400, 384, 1}, {177, 576, 3}} {
+		if got := NativeQRModule(c.size, c.dots); got != c.want {
+			t.Errorf("NativeQRModule(%d, %d) = %d, want %d", c.size, c.dots, got, c.want)
+		}
 	}
 }
 

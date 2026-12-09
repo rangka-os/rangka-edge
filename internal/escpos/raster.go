@@ -98,7 +98,7 @@ func ToBitmap(img image.Image, maxW int) Bitmap {
 }
 
 // QRImage prints data as a QR code drawn as a raster image (error correction M, quiet zone of 4 modules), for
-// printers without the native QR command. Modules are as large as fit in about half the paper width, at least 3
+// printers without the native QR command and for data too long for it. Modules are as large as fit in about half the paper width, at least 3
 // dots. Data too long for a QR code prints nothing.
 func (b *Builder) QRImage(data string) *Builder {
 	if data == "" {
@@ -126,14 +126,12 @@ func (b *Builder) QRImage(data string) *Builder {
 // buffer of common 58 mm printers.
 const nativeQRMax = 700
 
-// QRFits reports whether QR (native) or QRImage (image) prints data, so a caller prints the code's label only when
-// the code itself prints.
-func QRFits(data string, image bool) bool {
+// QRFits reports whether data prints as a QR code at all (QR falls back to an image past the native limit, so both
+// print the same payloads: up to the capacity of a QR code at level M), so a caller prints the code's label only
+// when the code itself prints.
+func QRFits(data string) bool {
 	if data == "" {
 		return false
-	}
-	if !image {
-		return len(data) <= nativeQRMax
 	}
 	_, err := qrcode.Encode([]byte(data), qrcode.M)
 	return err == nil

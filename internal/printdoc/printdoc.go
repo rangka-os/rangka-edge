@@ -292,7 +292,7 @@ func ReceiptWith(j Job, cols int, o Options) ([]byte, error) {
 	if v := num(d["change_amount"]); v != 0 {
 		b.Pair("Kembalian", Rupiah(v))
 	}
-	if escpos.QRFits(j.QR, o.QRImage) {
+	if escpos.QRFits(j.QR) {
 		b.Align(escpos.Center)
 		if j.QRLabel != "" {
 			b.Line(j.QRLabel)

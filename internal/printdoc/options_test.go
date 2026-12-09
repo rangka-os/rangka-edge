@@ -47,6 +47,10 @@ func TestReceiptPrinterOptions(t *testing.T) {
 		t.Error("an unknown code page is an error")
 	}
 	j.QR = strings.Repeat("x", 800)
+	if got := escpos.Decode(Receipt(j, escpos.Cols58)); !strings.Contains(got, "Scan QRIS untuk bayar\n[GAMBAR ") {
+		t.Errorf("a code too long for the native command prints as an image under its label:\n%s", got)
+	}
+	j.QR = strings.Repeat("x", 3000)
 	if got := escpos.Decode(Receipt(j, escpos.Cols58)); strings.Contains(got, "Scan QRIS") {
 		t.Error("a code too long to print leaves no label behind")
 	}
