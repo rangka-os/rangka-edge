@@ -128,6 +128,51 @@ func (c *cli) print() func([]string) int {
 	}
 }
 
+// printTest prints the page an installer sets a printer up with (printdoc.TestPage): the logo and code page given, and
+// one QRIS payload twice, as the printer's own QR and as an image, so a phone scan shows which "qr" mode printers.json
+// needs. Nothing is queued: a test page is not a sale's print.
+func (c *cli) printTest() func([]string) int {
+	printer := c.fs.String("printer", os.Getenv("RANGKA_EDGE_PRINTER"), "tcp://host[:9100] or file:/path (default $RANGKA_EDGE_PRINTER)")
+	cols := c.fs.Int("cols", escpos.Cols80, "characters per line: 48 for 80 mm, 32 for 58 mm")
+	logo := c.fs.String("logo", "", "a PNG printed on top, as on the receipt")
+	codePage := c.fs.String("code-page", "", "a code page the printer holds (pc437, pc850, pc858, wpc1252), e.g. pc858 or pc858:19")
+	qr := c.fs.String("qr", "", "the payload of both QR codes, e.g. the outlet's own QRIS (default: a sample QRIS)")
+	preview := c.fs.Bool("preview", false, "print the text the paper would show to stdout instead of sending it")
+	return func(args []string) int {
+		if len(args) != 0 {
+			return c.usage("print-test takes no arguments")
+		}
+		opts, err := printsvc.Config{Logo: *logo, CodePage: *codePage}.Options()
+		if err != nil {
+			return c.fail("%v", err)
+		}
+		out, err := printdoc.TestPage(*cols, opts, *qr, time.Now().Format("2006-01-02 15.04"))
+		if err != nil {
+			return c.usage("%v", err)
+		}
+		if *preview {
+			fmt.Fprint(c.stdout, escpos.Decode(out))
+			return 0
+		}
+		if *printer == "" {
+			return c.usage("--printer is required (or set RANGKA_EDGE_PRINTER), or use --preview")
+		}
+		p, err := transport.OpenPrinter(*printer)
+		if err != nil {
+			return c.usage("%v", err)
+		}
+		ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+		defer stop()
+		ctx, cancel := context.WithTimeout(ctx, 20*time.Second)
+		defer cancel()
+		if err := p.Print(ctx, out); err != nil {
+			return c.fail("%v", err)
+		}
+		fmt.Fprintf(c.stdout, "printed a test page to %s (%d bytes)\n", p, len(out))
+		return 0
+	}
+}
+
 // queuePrint records the print event when this device is registered; an unregistered Edge (a printer test before
 // pairing) or a queue held by `rangka-edge run` only gets a note on stderr, the paper is what counts.
 func (c *cli) queuePrint(kind, key string, pl printPayload, at time.Time) {

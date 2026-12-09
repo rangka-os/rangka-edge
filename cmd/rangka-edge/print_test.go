@@ -92,3 +92,25 @@ func TestCLIPrintUnregistered(t *testing.T) {
 		t.Fatalf("%d %q", c, e)
 	}
 }
+
+func TestCLIPrintTest(t *testing.T) {
+	c, out, e := exec(t, "", "print-test", "--preview", "--cols", "32", "--code-page", "pc858")
+	if c != 0 || !strings.Contains(out, "TES PRINTER") || !strings.Contains(out, "Code page: pc858, ESC t 19") ||
+		!strings.Contains(out, "QR 1: perintah printer\n[QR 000201010212") || !strings.Contains(out, "QR 2: gambar\n[GAMBAR ") {
+		t.Fatalf("preview: %d %q %s", c, out, e)
+	}
+	paper := filepath.Join(t.TempDir(), "lp0")
+	c, out, e = exec(t, "", "print-test", "--printer", "file:"+paper, "--qr", "HALO")
+	b, _ := os.ReadFile(paper)
+	if c != 0 || !strings.Contains(out, "printed a test page") || !strings.Contains(escpos.Decode(b), "[QR HALO]") || strings.Contains(e, "queued") {
+		t.Fatalf("print: %d %q %q", c, out, e)
+	}
+	for _, args := range [][]string{{"print-test"}, {"print-test", "--preview", "extra"}, {"print-test", "--preview", "--qr", strings.Repeat("x", 3000)}} {
+		if c, _, _ := exec(t, "", args...); c != 2 {
+			t.Errorf("%v: exit %d, want 2", args, c)
+		}
+	}
+	if c, _, _ := exec(t, "", "print-test", "--preview", "--code-page", "cp999"); c != 1 {
+		t.Errorf("unknown code page: exit %d, want 1", c)
+	}
+}

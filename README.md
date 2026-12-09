@@ -76,11 +76,32 @@ rangka-edge print --preview sale.json                           # no printer: th
 ```
 
 A job file is the pos_sale record (bare, or the kernel's `{"record": ...}`), or `{"doc": record, "header": {name,
-address, phone, npwp, footer}, "outlet_name", "layout", "station", "copy", "drawer"}`. Text goes out as plain ASCII
-(accents folded), because printers differ in their default code page. On a registered Edge every print queues
+address, phone, npwp, footer}, "outlet_name", "layout", "station", "copy", "drawer", "qr", "qr_label"}`. Text goes out
+as plain ASCII (accents folded) unless a code page is set, because printers differ in their default code page. On a registered Edge every print queues
 `print.done` or `print.failed` (key `<device>:print:<job>:done|failed`, payload: record, layout, printer, bytes, error), so head
 office sees it once the kernel speaks edge-sync; `--job` makes a retry the same event. While `run` holds the queue the
 print still goes out and the event is not queued (a note on stderr); `serve` owns both.
+
+### Setting up a printer (test page)
+
+```bash
+rangka-edge print-test --printer tcp://192.168.1.50:9100 --cols 32 --logo logo.png --code-page pc858
+rangka-edge print-test --printer file:/dev/usb/lp0 --qr "$(cat qris-outlet.txt)"   # the outlet's own QRIS
+```
+
+The page shows the paper width, the code page with accented letters, and one QRIS payload twice: `QR 1` with the
+printer's own command and `QR 2` drawn as an image, with its length and last characters to compare against what the
+phone reads. QR 1 reads: keep `"qr": "native"`; only QR 2 reads: set `"qr": "image"`. Without `--qr` it prints a
+sample dynamic QRIS (valid frame and CRC, made-up merchant "RANGKA TES"), which any QR reader decodes but a payment
+app refuses; print the outlet's own static QRIS to check a payment app. Nothing is queued for a test page.
+
+Printers checked on paper (issue #11 asks for three; add a row per printer, with the date):
+
+| Printer | Link | Paper | QR 1 native | QR 2 image | Logo | Code page |
+|---|---|---|---|---|---|---|
+| Panda PRJ-58B (Rongta RPP210A) | USB | 58 mm | pending | pending | prints (with the wake preamble) | pending |
+| (second printer) | | | | | | |
+| (third printer) | | | | | | |
 
 ### Local print endpoint (`serve`)
 
@@ -116,10 +137,15 @@ curl -s -H "Authorization: Bearer $(cat "$RANGKA_EDGE_DIR/print-token")" -d @job
   - `logo`: a PNG on this computer printed above the receipt's business name, half the paper wide (`GS v 0` raster,
     mid-grey threshold, transparent as white);
   - `qr`: `native` (default, `GS ( k`) or `image` for printers without the native command. A job's `qr` (e.g. a QRIS
-    payload to pay a bill) prints after the payments under `qr_label`. The image is drawn by `internal/qrcode`, a
-    standard-library encoder checked against zxing-cpp (`internal/qrcode/testdata/verify_decode.py`);
-  - `code_page`: `pc858:19` prints accents as they are on a printer holding PC858 at `ESC t 19`; without it letters
-    fold to ASCII (`é` → `e`), which every printer prints.
+    payload to pay a bill) prints after the payments under `qr_label`. A native code gets 6-dot modules, or the
+    largest that keep the symbol and its quiet zone on the paper (a 300-byte dynamic QRIS prints at 4 dots on 58 mm);
+    a payload over 700 bytes, too long for the buffer of common 58 mm printers, prints as an image instead. The image
+    is drawn by `internal/qrcode`, a standard-library encoder checked against zxing-cpp
+    (`internal/qrcode/testdata/verify_decode.py`);
+  - `code_page`: `pc437`, `pc850`, `pc858` or `wpc1252` prints the letters that page holds as they are (`é`, `ñ`, `€`
+    in PC858 and WPC1252), selected with Epson's `ESC t` number (0, 2, 19, 16); `pc858:19` names the number for a
+    printer whose table differs. Without it letters fold to ASCII (`é` → `e`), which every printer prints. The tables
+    are generated from Python's codecs (`internal/escpos/testdata/gen_codepages.py`).
 - Open for Dede (0045): the screen talking to localhost versus the kernel relaying print jobs through edge-sync.
 
 ## Scanners and scales (`devices`)
