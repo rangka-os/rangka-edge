@@ -349,7 +349,12 @@ func TestConfigOptions(t *testing.T) {
 	if err != nil || o.Logo == nil || !o.QRImage || o.CodePage != "pc858" || o.CodePageN != 19 {
 		t.Fatalf("options %+v %v", o, err)
 	}
-	for _, c := range []Config{{QR: "laser"}, {CodePage: "pc858"}, {CodePage: "cp999:1"}, {CodePage: "pc858:300"}, {Logo: filepath.Join(dir, "none.png")}} {
+	for page, want := range map[string]byte{"pc858": 19, "wpc1252": 16, "pc437": 0, "pc850:13": 13} {
+		if o, err := (Config{CodePage: page}).Options(); err != nil || o.CodePageN != want {
+			t.Errorf("code_page %s: ESC t %d %v, want %d", page, o.CodePageN, err, want)
+		}
+	}
+	for _, c := range []Config{{QR: "laser"}, {CodePage: "pc858:"}, {CodePage: "pc858:x"}, {CodePage: "cp999"}, {CodePage: "cp999:1"}, {CodePage: "pc858:300"}, {Logo: filepath.Join(dir, "none.png")}} {
 		if _, err := c.Options(); err == nil {
 			t.Errorf("%+v accepted", c)
 		}

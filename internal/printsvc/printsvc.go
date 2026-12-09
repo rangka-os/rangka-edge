@@ -54,7 +54,7 @@ type Config struct {
 	Cols     int               `json:"cols"`      // 48 (80 mm, default) or 32 (58 mm)
 	Logo     string            `json:"logo"`      // a PNG on this computer printed above the receipt's business name
 	QR       string            `json:"qr"`        // "native" (GS ( k, default) or "image" for printers without it
-	CodePage string            `json:"code_page"` // "pc858:19": a code page the printers hold and its ESC t number
+	CodePage string            `json:"code_page"` // "pc858", or "pc858:19" with the printer's ESC t number for it
 }
 
 // Options are the printer options of the config: the logo read once, the QR mode and the code page.
@@ -68,15 +68,19 @@ func (c Config) Options() (printdoc.Options, error) {
 		return o, fmt.Errorf("qr %q: native or image", c.QR)
 	}
 	if c.CodePage != "" {
-		name, num, ok := strings.Cut(c.CodePage, ":")
-		n, err := strconv.Atoi(num)
-		if !ok || err != nil || n < 0 || n > 255 {
-			return o, fmt.Errorf("code_page %q: want name:number, e.g. pc858:19", c.CodePage)
+		name, num, hasNum := strings.Cut(c.CodePage, ":")
+		n, known := escpos.CodePageNumber(name)
+		if !known {
+			return o, fmt.Errorf("code_page %q: unknown code page (%s)", c.CodePage, strings.Join(escpos.CodePages(), ", "))
 		}
-		if err := escpos.New(escpos.Cols58).CodePage(name, byte(n)); err != nil {
-			return o, err
+		if hasNum {
+			v, err := strconv.Atoi(num)
+			if err != nil || v < 0 || v > 255 {
+				return o, fmt.Errorf("code_page %q: want a name or name:number, e.g. pc858 or pc858:19", c.CodePage)
+			}
+			n = byte(v)
 		}
-		o.CodePage, o.CodePageN = name, byte(n)
+		o.CodePage, o.CodePageN = name, n
 	}
 	if c.Logo != "" {
 		f, err := os.Open(c.Logo)
