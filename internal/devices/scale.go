@@ -24,7 +24,8 @@ const (
 	ProtoSICS = "mt-sics"
 	// ProtoToledo is the Toledo 8217 protocol (also Mettler Toledo Ariva and many POS scales in "Toledo mode"): the
 	// agent sends "W", the scale answers STX + weight (e.g. "01.234") + CR, or STX "?" + a status byte + CR while
-	// the weight is moving (bit 0), over capacity (bit 1) or under zero (bit 2). The unit is the scale's setting.
+	// the weight is moving (bit 0), over capacity (bit 1) or under zero (bit 2); the status byte is printable (bit 6
+	// set: "A" moving, "B" over), so it never reads as STX. The unit is the scale's setting (unit, kg by default).
 	ProtoToledo = "toledo"
 	// ProtoNCI is the NCI / Weigh-Tronix protocol (also Avery Berkel and Brecknell POS scales): the agent sends
 	// "W" CR, the scale answers LF + weight + unit + CR LF + two status bytes + CR ETX. Status byte 1: bit 0 motion,

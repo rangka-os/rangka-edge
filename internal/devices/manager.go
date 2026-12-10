@@ -276,7 +276,8 @@ func (m *Manager) serve(ctx context.Context, d *device, conn Conn) error {
 			return fmt.Errorf("write: %w", err)
 		}
 	}
-	idle := time.NewTimer(time.Hour)
+	idle := time.NewTimer(time.Hour) // armed only after a scanner's bytes
+	idle.Stop()
 	defer idle.Stop()
 	lastBytes := time.Now()
 	answering := true
@@ -303,6 +304,9 @@ func (m *Manager) serve(ctx context.Context, d *device, conn Conn) error {
 				}
 			}
 		case <-idle.C:
+			if scan == nil {
+				continue
+			}
 			for _, s := range scan.idle() {
 				m.scanned(d, s)
 			}
@@ -371,11 +375,15 @@ func (m *Manager) record(r Read) {
 }
 
 // Since answers the events after seq and the newest seq; with seq < 0 only the newest seq (a screen that just
-// opened starts there and does not replay old scans).
+// opened starts there and does not replay old scans). A seq beyond the newest is one from before this agent
+// restarted (seqs start again at 1): the screen gets every event since the restart.
 func (m *Manager) Since(seq int64) ([]Event, int64) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	out := []Event{}
+	if seq > m.seq {
+		seq = 0
+	}
 	if seq >= 0 {
 		for _, e := range m.ring {
 			if e.Seq > seq {

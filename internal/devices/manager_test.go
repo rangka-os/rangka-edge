@@ -103,6 +103,10 @@ func TestScannerEvents(t *testing.T) {
 	if len(ev) != 1 || ev[0].Kind != KindScan || ev[0].Scan.Code != "8991234567890" || ev[0].Device != "pemindai" || next != ev[0].Seq {
 		t.Fatalf("events %+v next %d", ev, next)
 	}
+	// a screen that kept its seq across an agent restart (seqs start again) still gets the new scans
+	if ev, _ := r.m.Since(next + 1000); len(ev) != 1 || ev[0].Scan.Code != "8991234567890" {
+		t.Fatalf("stale seq: %+v", ev)
+	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if len(r.reads) != 1 || r.reads[0].Connector != "barcode_scanner" || r.reads[0].Trigger != "scanner.scanned" || r.reads[0].Data["code"] != "8991234567890" {
