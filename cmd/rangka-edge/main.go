@@ -46,12 +46,16 @@ Usage:
                                     print a pos_sale as a receipt or kitchen ticket (ESC/POS)
   rangka-edge printer-sim [--listen 127.0.0.1:9100] [--out <dir>] [--once]   network printer simulator
   rangka-edge serve [--listen 127.0.0.1:9180] [--printer name=tcp://host:9100 ...] [--route receipt|kitchen=name ...]
-                    [--origin https://<site> ...] [--cols 48|32]
-                                    local print endpoint for the cashier screen, plus sync (contract 0045 draft)
-  rangka-edge devices               not implemented yet
+                    [--origin https://<site> ...] [--cols 48|32] [--device name=scanner|scale:<address> ...]
+                                    local print and device endpoint for the cashier screen, plus sync (contract 0045 draft)
+  rangka-edge devices [list|ports|watch|read <name>] [--device name=scanner|scale:<address>[,protocol=..] ...]
+                                    scanners and scales of <dir>/devices.json: list them, the ports found, watch reads,
+                                    or read one weight or scan
+  rangka-edge device-sim [--driver scale|scanner] [--protocol ascii|mt-sics|toledo|nci] [--listen 127.0.0.1:9200]
+                                    scale or scanner simulator on TCP (stdin: a weight in kg, or a code)
   rangka-edge version
 
-Every command except version and devices takes --dir <path>
+Every command except version, help and device-sim takes --dir <path>
 (default: $RANGKA_EDGE_DIR, else the user config dir + /rangka-edge).
 `
 
@@ -73,10 +77,8 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	case "help", "-h", "--help":
 		fmt.Fprint(stdout, usageText)
 		return 0
-	case "devices":
-		fmt.Fprintln(stderr, "rangka-edge devices: not implemented yet")
-		return 1
-	case "register", "enqueue", "status", "flush", "run", "pull", "dev-kernel", "print", "printer-sim", "serve":
+	case "register", "enqueue", "status", "flush", "run", "pull", "dev-kernel", "print", "printer-sim", "serve", "devices",
+		"device-sim":
 	default:
 		fmt.Fprintf(stderr, "unknown command %q\n\n%s", cmd, usageText)
 		return 2
@@ -108,6 +110,10 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		do = c.printerSim()
 	case "serve":
 		do = c.serve()
+	case "devices":
+		do = c.devicesCmd()
+	case "device-sim":
+		do = c.deviceSim()
 	}
 	if err := fs.Parse(rest); err != nil {
 		if errors.Is(err, flag.ErrHelp) {

@@ -17,6 +17,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/rangka-os/rangka-edge/internal/devices"
 	"github.com/rangka-os/rangka-edge/internal/edgesync"
 	"github.com/rangka-os/rangka-edge/internal/printsvc"
 	"github.com/rangka-os/rangka-edge/internal/queue"
@@ -38,8 +39,9 @@ func (l *listFlag) Set(v string) error { *l = append(*l, v); return nil }
 // (made on first start, mode 0600), which the screen sends as Authorization: Bearer.
 func (c *cli) serve() func([]string) int {
 	addr := c.fs.String("listen", printsvc.DefaultAddr, "listen address (loopback only)")
-	var printers, routes, origins listFlag
+	var printers, routes, origins, devFlags listFlag
 	c.fs.Var(&printers, "printer", "name=address, e.g. kasir=tcp://192.168.1.50:9100 (repeat)")
+	c.fs.Var(&devFlags, "device", "name=scanner|scale:<address>[,protocol=..], e.g. timbangan=scale:serial:COM3?baud=9600 (repeat)")
 	c.fs.Var(&routes, "route", "layout=printer, e.g. kitchen=dapur (repeat)")
 	c.fs.Var(&origins, "origin", "site origin allowed to print, e.g. https://tahu-contoh.juragan.id (repeat)")
 	cols := c.fs.Int("cols", 0, "characters per line: 48 for 80 mm (default), 32 for 58 mm")
@@ -61,8 +63,22 @@ func (c *cli) serve() func([]string) int {
 		if err := mergePrintFlags(&cfg, printers, routes, origins, *cols); err != nil {
 			return c.usage("%v", err)
 		}
-		if len(cfg.Printers) == 0 {
-			return c.usage("no printer: add --printer name=tcp://host:9100 or %s", filepath.Join(dir, "printers.json"))
+		devCfg, err := loadDeviceConfig(dir, devFlags)
+		if err != nil {
+			return c.usage("%v", err)
+		}
+		if len(cfg.Printers) == 0 && len(devCfg.Names()) == 0 {
+			return c.usage("no printer: add --printer name=tcp://host:9100 or %s (or a scanner or scale with --device or %s)",
+				filepath.Join(dir, "printers.json"), filepath.Join(dir, "devices.json"))
+		}
+		ref, err := refdata.Open(dir)
+		if err != nil {
+			return c.fail("%v", err)
+		}
+		// scanners and scales (rangka-edge#10); a device whose connector the site has not installed stays shut
+		devs, err := devices.New(devCfg, connectorGate(ref, devCfg))
+		if err != nil {
+			return c.usage("%v", err)
 		}
 		token, err := printToken(dir)
 		if err != nil {
@@ -74,6 +90,7 @@ func (c *cli) serve() func([]string) int {
 			return c.fail("%v", err)
 		}
 		svc.Logf = logf
+		devs.Logf = logf
 
 		ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 		defer stop()
@@ -89,25 +106,29 @@ func (c *cli) serve() func([]string) int {
 					logf("print event not queued: %v", err)
 				}
 			}
+			devs.OnRead = queueReads(q, d.DeviceID, logf)
 			rn := newRunner(d, q, logf)
 			go func() {
 				if err := rn.Run(ctx); err != nil && !errors.Is(err, context.Canceled) {
 					logf("sync stopped: %v", err)
 				}
 			}()
-			ref, err := startPull(ctx, dir, d, logf)
+			pulled, err := startPull(ctx, dir, d, logf)
 			if err != nil {
 				return c.fail("%v", err)
 			}
-			// the heartbeat carries the printers' last outcome, so head office sees a printer out of paper or unplugged
+			// the heartbeat carries the printers' and devices' last outcome, so head office sees a printer out of paper
+			// or a scale unplugged
 			go heartbeatLoop(ctx, &edgesync.Client{BaseURL: d.Kernel, Token: d.Token}, func() edgesync.Heartbeat {
-				return beat(q, rn, ref, func() []edgesync.PrinterStatus {
+				hb := beat(q, rn, pulled, func() []edgesync.PrinterStatus {
 					out := []edgesync.PrinterStatus{}
 					for _, h := range svc.Health() {
 						out = append(out, edgesync.PrinterStatus{Name: h.Name, Status: h.Status, Error: h.Error})
 					}
 					return out
 				})
+				hb.Devices = deviceStatuses(devs)
+				return hb
 			}, logf)
 			fmt.Fprintf(c.stderr, "device %s: syncing with %s\n", d.DeviceID, d.Kernel)
 		case errors.Is(err, errNotRegistered):
@@ -127,11 +148,9 @@ func (c *cli) serve() func([]string) int {
 		// the last complete pull of reference data, for a screen on this PC while the kernel is out of reach
 		// (rangka-edge#7); an unregistered device has none and answers 404 data_not_pulled
 		mux := svc.Mux(Version, deviceID)
-		ref, err := refdata.Open(dir)
-		if err != nil {
-			return c.fail("%v", err)
-		}
 		ref.Register(mux, svc.Gate)
+		devs.Register(mux, svc.Gate, refLookup(ref))
+		go devs.Run(ctx)
 		srv := &http.Server{Handler: mux, ReadHeaderTimeout: 10 * time.Second,
 			ReadTimeout: 30 * time.Second, WriteTimeout: 30 * time.Second}
 		go svc.Run(ctx)

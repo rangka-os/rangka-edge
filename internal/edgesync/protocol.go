@@ -163,6 +163,27 @@ type Heartbeat struct {
 	LastPull  *time.Time      `json:"last_pull_at"`
 	ShiftOpen bool            `json:"shift_open"`
 	Printers  []PrinterStatus `json:"printers"`
+	// Devices are the scanners and scales of serve (rangka-edge#10); a kernel that does not read them yet ignores them.
+	Devices []DeviceStatus `json:"devices,omitempty"`
+	// Update is the last self-update outcome (rangka-edge#9), nil before the first check.
+	Update *UpdateStatus `json:"update,omitempty"`
+}
+
+// DeviceStatus is a scanner's or scale's state.
+type DeviceStatus struct {
+	Name       string     `json:"name"`
+	Driver     string     `json:"driver"` // scanner | scale
+	Status     string     `json:"status"` // ok | error | unknown | disabled
+	Error      string     `json:"error"`
+	LastReadAt *time.Time `json:"last_read_at"`
+}
+
+// UpdateStatus is where the agent stands with self-update.
+type UpdateStatus struct {
+	State     string     `json:"state"`             // current | available | installed | committed | rolled_back | refused | error
+	Version   string     `json:"version,omitempty"` // the release it concerns
+	Error     string     `json:"error,omitempty"`
+	CheckedAt *time.Time `json:"checked_at,omitempty"`
 }
 
 type HeartbeatQueue struct {

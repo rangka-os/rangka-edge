@@ -2,3 +2,5 @@
 /dist/
 *.db
 .env
+/rangka-edge
+/rangka-edge.exe

@@ -104,8 +104,8 @@ func TestCLIUsage(t *testing.T) {
 	if c, o, _ := exec(t, "", "version"); c != 0 || strings.TrimSpace(o) != Version {
 		t.Fatalf("version: %d %q", c, o)
 	}
-	if c, _, _ := exec(t, "", "devices"); c != 1 {
-		t.Fatalf("devices: %d", c)
+	if c, o, _ := exec(t, "", "devices", "--dir", t.TempDir()); c != 0 || !strings.Contains(o, "no device") {
+		t.Fatalf("devices: %d %q", c, o)
 	}
 }
 
