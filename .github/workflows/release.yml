@@ -1,0 +1,80 @@
+name: release
+# A tag v1.2.0 builds every platform with the release key's public half and the default manifest URL built in, signs
+# manifest.json with the key in the RANGKA_EDGE_SIGNING_KEY secret and publishes the GitHub release. Running the
+# workflow by hand re-signs an existing release's manifest for a staged rollout (percent, outlets) without
+# rebuilding its binaries (rangka-edge#9).
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: release tag to re-sign, e.g. v1.2.0
+        required: true
+      percent:
+        description: share of devices 0-100 (empty for everyone)
+        required: false
+      outlets:
+        description: outlets that get it whatever the percent, separated by spaces
+        required: false
+permissions:
+  contents: write
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    env:
+      RANGKA_EDGE_SIGNING_KEY: ${{ secrets.RANGKA_EDGE_SIGNING_KEY }}
+      GH_TOKEN: ${{ github.token }}
+      TAG: ${{ github.event.inputs.tag || github.ref_name }}
+      PERCENT: ${{ github.event.inputs.percent }}
+      OUTLETS: ${{ github.event.inputs.outlets }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.inputs.tag || github.ref }}
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - name: key
+        run: |
+          test -n "$RANGKA_EDGE_SIGNING_KEY" || { echo "secret RANGKA_EDGE_SIGNING_KEY is not set"; exit 1; }
+          echo "PUB=$(go run ./cmd/rangka-edge-release pubkey)" >> "$GITHUB_ENV"
+      - name: test
+        if: github.event_name == 'push'
+        run: go vet ./... && go test -short ./...
+      - name: build
+        if: github.event_name == 'push'
+        run: |
+          VERSION="${TAG#v}"
+          URL="https://github.com/${GITHUB_REPOSITORY}/releases/latest/download/manifest.json"
+          LDF="-s -w -X main.Version=$VERSION -X github.com/rangka-os/rangka-edge/internal/update.releaseKeys=$PUB"
+          LDF="$LDF -X github.com/rangka-os/rangka-edge/internal/update.DefaultManifestURL=$URL"
+          mkdir -p dist
+          for p in linux/amd64 linux/arm64 linux/arm windows/amd64 darwin/amd64 darwin/arm64; do
+            os="${p%/*}"; arch="${p#*/}"; ext=""
+            [ "$os" = windows ] && ext=.exe
+            CGO_ENABLED=0 GOOS="$os" GOARCH="$arch" go build -trimpath -ldflags "$LDF" -o "dist/rangka-edge-$os-$arch$ext" ./cmd/rangka-edge
+          done
+      - name: fetch binaries
+        if: github.event_name == 'workflow_dispatch'
+        run: gh release download "$TAG" --pattern 'rangka-edge-*' --dir dist
+      - name: sign
+        run: |
+          ARGS=""
+          for f in dist/rangka-edge-*; do
+            n="${f#dist/rangka-edge-}"; n="${n%.exe}"
+            ARGS="$ARGS ${n%-*}/${n##*-}=$f"
+          done
+          ROLL=""
+          if [ -n "$PERCENT" ]; then ROLL="--percent $PERCENT"; fi
+          for o in $OUTLETS; do ROLL="$ROLL --outlet $o"; done
+          go run ./cmd/rangka-edge-release sign --version "${TAG#v}" \
+            --base-url "https://github.com/${GITHUB_REPOSITORY}/releases/download/$TAG" $ROLL --out dist/manifest.json $ARGS
+          go run ./cmd/rangka-edge-release verify --pubkey "$PUB" dist/manifest.json
+      - name: publish
+        run: |
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" dist/* --clobber
+          else
+            gh release create "$TAG" dist/* --title "$TAG" --notes "rangka-edge $TAG"
+          fi

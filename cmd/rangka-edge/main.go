@@ -26,6 +26,7 @@ import (
 	"github.com/rangka-os/rangka-edge/internal/queue"
 	"github.com/rangka-os/rangka-edge/internal/refdata"
 	"github.com/rangka-os/rangka-edge/internal/runner"
+	"github.com/rangka-os/rangka-edge/internal/update"
 )
 
 // Version is set at build time with -ldflags "-X main.Version=…".
@@ -38,7 +39,8 @@ Usage:
   rangka-edge enqueue --kind <kind> [--key <key>] [--actor <a>] [--occurred-at <RFC3339>] --payload <json|->
   rangka-edge status [--json]
   rangka-edge flush                 push the queue once
-  rangka-edge run                   push the queue and pull reference data until stopped (SIGINT, SIGTERM)
+  rangka-edge run [--update-url <url>]
+                                    push the queue and pull reference data until stopped (SIGINT, SIGTERM)
   rangka-edge pull                  pull the device config and reference data once
   rangka-edge dev-kernel [--addr 127.0.0.1:8787] --code <code>   stub kernel for manual tests
   rangka-edge print [--printer tcp://host:9100|file:/path] [--layout receipt|kitchen] [--cols 48|32]
@@ -47,12 +49,15 @@ Usage:
   rangka-edge printer-sim [--listen 127.0.0.1:9100] [--out <dir>] [--once]   network printer simulator
   rangka-edge serve [--listen 127.0.0.1:9180] [--printer name=tcp://host:9100 ...] [--route receipt|kitchen=name ...]
                     [--origin https://<site> ...] [--cols 48|32] [--device name=scanner|scale:<address> ...]
+                    [--update-url <url>]
                                     local print and device endpoint for the cashier screen, plus sync (contract 0045 draft)
   rangka-edge devices [list|ports|watch|read <name>] [--device name=scanner|scale:<address>[,protocol=..] ...]
                                     scanners and scales of <dir>/devices.json: list them, the ports found, watch reads,
                                     or read one weight or scan
   rangka-edge device-sim [--driver scale|scanner] [--protocol ascii|mt-sics|toledo|nci] [--listen 127.0.0.1:9200]
                                     scale or scanner simulator on TCP (stdin: a weight in kg, or a code)
+  rangka-edge update [status|check|apply|rollback] [--manifest <url|file>] [--json]
+                                    signed self-update: show the state, look for a release, install it, or go back
   rangka-edge version
 
 Every command except version, help and device-sim takes --dir <path>
@@ -60,7 +65,15 @@ Every command except version, help and device-sim takes --dir <path>
 `
 
 func main() {
-	os.Exit(run(os.Args[1:], os.Stdin, os.Stdout, os.Stderr))
+	code := run(os.Args[1:], os.Stdin, os.Stdout, os.Stderr)
+	// self-update: a new version was installed, or a failed one rolled back; start the binary in place again
+	if exe := takeRestart(); exe != "" {
+		if err := update.Restart(exe, os.Args[1:]); err != nil {
+			fmt.Fprintf(os.Stderr, "rangka-edge: restart after update: %v\n", err)
+			os.Exit(1)
+		}
+	}
+	os.Exit(code)
 }
 
 // run executes one command and returns the exit code: 0 ok, 1 runtime error, 2 usage error.
@@ -78,7 +91,7 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		fmt.Fprint(stdout, usageText)
 		return 0
 	case "register", "enqueue", "status", "flush", "run", "pull", "dev-kernel", "print", "printer-sim", "serve", "devices",
-		"device-sim":
+		"device-sim", "update":
 	default:
 		fmt.Fprintf(stderr, "unknown command %q\n\n%s", cmd, usageText)
 		return 2
@@ -99,7 +112,7 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	case "flush":
 		do = c.flush()
 	case "run":
-		do = c.run()
+		do = c.withUpdate(c.run())
 	case "pull":
 		do = c.pull()
 	case "dev-kernel":
@@ -109,11 +122,13 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	case "printer-sim":
 		do = c.printerSim()
 	case "serve":
-		do = c.serve()
+		do = c.withUpdate(c.serve())
 	case "devices":
 		do = c.devicesCmd()
 	case "device-sim":
 		do = c.deviceSim()
+	case "update":
+		do = c.updateCmd()
 	}
 	if err := fs.Parse(rest); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
@@ -129,6 +144,7 @@ type cli struct {
 	stdout, stderr io.Writer
 	fs             *flag.FlagSet
 	dirFlag        *string
+	exe            string // the running binary, set by withUpdate for serve and run
 }
 
 func (c *cli) fail(format string, a ...any) int {
@@ -400,6 +416,7 @@ func (c *cli) flush() func([]string) int {
 }
 
 func (c *cli) run() func([]string) int {
+	updateURL := c.fs.String("update-url", "", "release manifest URL (default: update.json, the kernel's config or the built-in URL)")
 	return func([]string) int {
 		dir, d, q, err := c.open()
 		if err != nil {
@@ -408,6 +425,8 @@ func (c *cli) run() func([]string) int {
 		defer q.Close()
 		ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 		defer stop()
+		ctx, cancel := context.WithCancel(ctx)
+		defer cancel()
 		logf := func(f string, a ...any) { fmt.Fprintf(c.stderr, time.Now().Format(time.RFC3339)+" "+f+"\n", a...) }
 		fmt.Fprintf(c.stderr, "running as %s against %s\n", d.DeviceID, d.Kernel)
 		ref, err := startPull(ctx, dir, d, logf)
@@ -415,8 +434,12 @@ func (c *cli) run() func([]string) int {
 			return c.fail("%v", err)
 		}
 		rn := newRunner(d, q, logf)
-		go heartbeatLoop(ctx, &edgesync.Client{BaseURL: d.Kernel, Token: d.Token},
-			func() edgesync.Heartbeat { return beat(q, rn, ref, nil) }, logf)
+		go heartbeatLoop(ctx, &edgesync.Client{BaseURL: d.Kernel, Token: d.Token}, func() edgesync.Heartbeat {
+			hb := beat(q, rn, ref, nil)
+			hb.Update = updateHeartbeat(dir)
+			return hb
+		}, logf)
+		go c.autoUpdate(ctx, dir, d, ref, *updateURL, logf, cancel)
 		err = rn.Run(ctx)
 		if err == nil || errors.Is(err, context.Canceled) {
 			return 0

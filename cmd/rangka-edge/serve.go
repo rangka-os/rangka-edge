@@ -45,6 +45,7 @@ func (c *cli) serve() func([]string) int {
 	c.fs.Var(&routes, "route", "layout=printer, e.g. kitchen=dapur (repeat)")
 	c.fs.Var(&origins, "origin", "site origin allowed to print, e.g. https://tahu-contoh.juragan.id (repeat)")
 	cols := c.fs.Int("cols", 0, "characters per line: 48 for 80 mm (default), 32 for 58 mm")
+	updateURL := c.fs.String("update-url", "", "release manifest URL (default: update.json, the kernel's config or the built-in URL)")
 	return func([]string) int {
 		if err := loopbackOnly(*addr); err != nil {
 			return c.usage("--listen: %v", err)
@@ -94,12 +95,16 @@ func (c *cli) serve() func([]string) int {
 
 		ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 		defer stop()
+		// a self-update stops serve through cancel and main starts the new binary
+		ctx, cancel := context.WithCancel(ctx)
+		defer cancel()
 		deviceID := ""
+		upd := device{}
 		d, q, err := c.openRegistered(dir)
 		switch {
 		case err == nil:
 			defer q.Close()
-			deviceID = d.DeviceID
+			deviceID, upd = d.DeviceID, d
 			svc.Events = func(ev printsvc.Event) {
 				b, _ := json.Marshal(ev.Payload)
 				if _, _, err := q.Enqueue(queue.NewItem{Key: d.DeviceID + ":" + ev.Key, Kind: ev.Kind, OccurredAt: ev.At, Payload: b}); err != nil {
@@ -128,6 +133,7 @@ func (c *cli) serve() func([]string) int {
 					return out
 				})
 				hb.Devices = deviceStatuses(devs)
+				hb.Update = updateHeartbeat(dir)
 				return hb
 			}, logf)
 			fmt.Fprintf(c.stderr, "device %s: syncing with %s\n", d.DeviceID, d.Kernel)
@@ -151,6 +157,7 @@ func (c *cli) serve() func([]string) int {
 		ref.Register(mux, svc.Gate)
 		devs.Register(mux, svc.Gate, refLookup(ref))
 		go devs.Run(ctx)
+		go c.autoUpdate(ctx, dir, upd, ref, *updateURL, logf, cancel)
 		srv := &http.Server{Handler: mux, ReadHeaderTimeout: 10 * time.Second,
 			ReadTimeout: 30 * time.Second, WriteTimeout: 30 * time.Second}
 		go svc.Run(ctx)
