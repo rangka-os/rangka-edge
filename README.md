@@ -7,7 +7,8 @@ and syncs with the Rangka kernel when the connection comes back.
 > **Status: first cut (November 2026).** The durable queue, `edge-sync/v1` push and the CLI work end to end
 > against a stub kernel. Printing works without the kernel: `print` lays out a cashier receipt or a kitchen ticket as
 > ESC/POS and sends it to a network (raw TCP 9100) or USB/serial printer, and `printer-sim` stands in for a printer.
-> Device connectors (`via: device`) and printing driven by the kernel wait for edge-sync in the kernel. The design is in
+> Barcode scanners and weighing scales run under `serve` and reach the cashier screen and the kernel (`device.read`);
+> the agent updates itself from signed releases. Printing driven by the kernel waits for edge-sync in the kernel. The design is in
 > [rangka-os/docs/contracts/0003-edge-and-devices.md](https://github.com/rangka-os/rangka-os/blob/main/docs/contracts/0003-edge-and-devices.md).
 
 Part of the Rangka family: [rangka-os](https://github.com/rangka-os/rangka-os) (kernel) ·
@@ -33,7 +34,11 @@ movement in a warehouse, or check-in at a clinic.
 
 | Path | What |
 | --- | --- |
-| `cmd/rangka-edge` | The binary: `register`, `enqueue`, `status`, `flush`, `run`, `serve`, `dev-kernel`, `print`, `printer-sim`, `devices`, `version` |
+| `cmd/rangka-edge` | The binary: `register`, `enqueue`, `status`, `flush`, `run`, `serve`, `dev-kernel`, `print`, `printer-sim`, `devices`, `device-sim`, `update`, `version` |
+| `cmd/rangka-edge-release` | Release tool (runs in CI, never at an outlet): `keygen`, `pubkey`, `sign`, `verify` of release manifests |
+| `internal/devices` | Barcode scanners and weighing scales: transports, protocols, the device manager, `/v1/devices` and `device.read` events; `sim` stands in for a scale and a scanner |
+| `internal/serial` | Serial ports with a line setting (baud, data bits, parity, stop bits) on Linux, macOS and Windows |
+| `internal/update` | Signed self-update: manifest and Ed25519 signature, version order, staged rollout, download, swap, rollback |
 | `internal/printsvc` | The local print endpoint of `serve`: durable spool, print worker, `/v1/print` with token and CORS |
 | `internal/escpos` | ESC/POS builder (80 mm = 48 columns, 58 mm = 32) and a decoder that shows a job as the paper reads |
 | `internal/printdoc` | Layouts: `receipt` (same order and words as module pos's `pos_receipt` print format) and `kitchen` (no prices, big item lines) |
@@ -116,6 +121,91 @@ curl -s -H "Authorization: Bearer $(cat "$RANGKA_EDGE_DIR/print-token")" -d @job
   - `code_page`: `pc858:19` prints accents as they are on a printer holding PC858 at `ESC t 19`; without it letters
     fold to ASCII (`é` → `e`), which every printer prints.
 - Open for Dede (0045): the screen talking to localhost versus the kernel relaying print jobs through edge-sync.
+
+## Scanners and scales (`devices`)
+`serve` runs the outlet's barcode scanners and weighing scales next to its printers (rangka-edge#10). Which port a
+device is on is a fact of the PC, like the printer map: `<dir>/devices.json` or `--device`, never `.rk` files.
+
+```json
+{"devices": {
+  "timbangan": {"driver": "scale", "address": "serial:COM3?mode=9600-8N1", "protocol": "ascii"},
+  "pemindai":  {"driver": "scanner", "address": "serial:/dev/ttyACM0"},
+  "timbangan2": {"driver": "scale", "address": "serial:/dev/ttyUSB0?baud=2400&data=7&parity=even", "protocol": "toledo", "unit": "kg"},
+  "dymo":      {"driver": "scale", "address": "hid:/dev/hidraw2"}
+}}
+```
+
+```bash
+rangka-edge serve --printer kasir=tcp://192.168.1.50:9100 --device timbangan=scale:serial:COM3?baud=9600,protocol=ascii
+rangka-edge devices ports                         # serial and HID devices found on this PC
+rangka-edge devices read timbangan                # one settled weight, to check the protocol and baud rate
+rangka-edge devices watch                         # every scan and weight as JSON lines
+rangka-edge device-sim --driver scale --protocol toledo --listen 127.0.0.1:9200   # stdin: 1.234 settled, ~1.234 moving
+```
+
+- **Addresses:** `serial:<port>` (`/dev/ttyUSB0`, `/dev/serial/by-id/...`, `/dev/cu.usbserial-1`, `COM3`) with
+  `?baud=&data=&parity=&stop=` or `?mode=9600-7E1` (default 9600 8N1); `hid:<path>` (Linux `/dev/hidrawN`, a Windows
+  `\\?\hid#vid_...` path); `tcp://host:port` (a serial-to-network converter, or `device-sim`).
+- **Scanner protocols:** `line` (default on serial and TCP: the code and CR/LF, an AIM `]E0` prefix becomes the
+  symbology, GS1 `]C1`/`]d2` codes keep it for the screen's GS1 parser; a code without a suffix is taken after
+  100 ms quiet), `hid-pos` (default on HID: USB HID POS mode), `hid-keyboard` (a keyboard-mode scanner's HID reports;
+  the keys also reach the focused window, so prefer HID POS mode or plain keyboard wedge).
+- **Scale protocols:** `ascii` (default: `ST,GS,+  1.234kg` and relatives sent by CAS, A&D and most indicators;
+  ST stable, US moving, OL overload), `mt-sics` (Mettler Toledo, polled with `SI`), `toledo` (8217, polled with `W`),
+  `nci` (Weigh-Tronix / Avery Berkel / Brecknell, polled with `W` CR), `hid-scale` (USB HID scales such as Dymo).
+  Polled scales are asked every `poll_ms` (250 ms). Weights are kept in milligrams, exactly (no floats).
+- **Endpoints** (behind the print endpoint's origin and token check):
+  - `GET /v1/devices`: each device's status (`ok`, `error` with the reason, `unknown`, `disabled`) and a scale's last
+    reading.
+  - `GET /v1/devices/events?after=<seq>&wait=<s>`: scans (`scanner.scanned {code, symbology}`) and new settled
+    weights (`scale.weighed`, once per item placed) after `seq`, waiting up to 25 s (long poll; the browser's fetch
+    can send the token, EventSource cannot). Without `after` it answers the newest `seq` at once, so a screen that
+    just opened does not replay old scans.
+  - `POST /v1/devices/<scale>/read {item?, set?}`: a settled, positive weight that arrived after the request (a
+    reading from before could be the previous item's), within 3 s; `409 weight_unstable | weight_zero |
+    weight_overload | scale_error`, `503 device_offline`, `504 no_reading`. With `item` (looked up in the pulled set
+    `item`, or `set`) it also answers the sale line: `{item, qty, uom, weight_mg}` with qty in the item's selling unit
+    (`sales_uom`, else `stock_uom`): Kg 3 decimals, Ons 2, Gram whole grams; another unit is `422 uom_not_weight`.
+- **Events to the kernel:** on a registered device every scan and every weight taken through `read` is queued as
+  `device.read` (key `<device>:device:<name>:<ns>`) with payload `{device, connector, trigger, data}`:
+  `barcode_scanner` / `scanner.scanned` / `{code, symbology?}` and `weighing_scale` / `scale.weighed` / `{mg, value,
+  unit, stable, item?, qty?, uom?}`. Settled weights nobody took stay on this PC.
+- **Device connectors:** when the kernel's config lists the site's `via: device` connectors (`connectors`, 0006 §4),
+  a scanner runs only if `barcode_scanner` is installed and a scale only if `weighing_scale` is; a config without the
+  list (today's kernel) runs every configured device. `serve` reopens a device that fails or is unplugged (1 s
+  doubling to 30 s) and the heartbeat lists each device's status.
+
+## Self-update (`update`)
+The agent replaces itself with signed releases (rangka-edge#9); the steps are in `internal/update/doc.go`.
+
+- **Trust:** a release's `manifest.json` is signed with Ed25519; the public key is built into release binaries
+  (`-X .../internal/update.releaseKeys=<base64>`, more than one for a key change). A build without a key (every
+  `go build` without it) never updates. The manifest names per platform the binary's URL, size and SHA-256: a binary
+  that differs in one byte is refused before it runs, and so is a manifest edited after signing or signed by another
+  key.
+- **No downgrade:** only a version newer than the running one installs, so replaying an old signed manifest does
+  nothing; a version that failed on this device is never tried there again.
+- **Staged rollout:** the signed manifest may carry `rollout: {outlets: [...], percent: N}`: the named outlets get it,
+  plus a stable N % of the other devices (a hash of version and device id). Re-signing with a higher percent widens
+  it. The kernel's config may also carry `update: {manifest_url, version}`; `version` holds this outlet at exactly
+  that release.
+- **Install:** download to `<dir>/update/download`, `<new> version` must print the manifest's version, then renames in
+  the binary's directory (`rangka-edge` → `rangka-edge.old`, new → `rangka-edge`; Windows allows renaming a running
+  `.exe`), state `installed` in `<dir>/update/state.json`, and `serve`/`run` restart themselves (exec in place on
+  Linux and macOS, a new process on Windows).
+- **Health and rollback:** the new version is on trial until it has been up for a minute (`committed`, the old file
+  removed). If it exits with an error before that, or starts a second time without committing (it crashed or was
+  killed), `rangka-edge.old` comes back, starts, and the version is refused. Stopping it on purpose within the minute
+  is not a failure.
+- **Where releases come from:** `--update-url`, else `<dir>/update.json` (`{"manifest_url", "auto", "check_hours"}`;
+  `file:` paths work for a USB stick), else the kernel's config, else the release build's default (the newest GitHub
+  release). `serve` and `run` check a minute and a half after start and then every 6 hours; `auto: false` leaves it
+  to `rangka-edge update check|apply|rollback|status`. The heartbeat carries the outcome (`update: {state, version,
+  error, checked_at}`).
+- **Releasing:** `rangka-edge-release keygen --out release.key` once (keep the key offline, put it in the
+  `RANGKA_EDGE_SIGNING_KEY` secret); a tag `v1.2.0` runs `.github/workflows/release.yml`, which builds six platforms,
+  signs and publishes. Running that workflow by hand with a tag, `percent` and `outlets` re-signs the manifest for a
+  staged rollout. The binary's directory must be writable by the user the agent runs as.
 
 ## Reference data (pull)
 `rangka-edge pull` (once), `run` and `serve` (at start, then every `sync.pull_interval_s` of the kernel's config,
