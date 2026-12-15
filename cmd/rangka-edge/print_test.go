@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/rangka-os/rangka-edge/internal/escpos"
+	"github.com/rangka-os/rangka-edge/internal/printersim"
 )
 
 const saleJob = `{"doc": {"name": "STRK-DGO-2611-00001", "date": "2026-11-11", "docstatus": 1,
@@ -112,5 +113,22 @@ func TestCLIPrintTest(t *testing.T) {
 	}
 	if c, _, _ := exec(t, "", "print-test", "--preview", "--code-page", "cp999"); c != 1 {
 		t.Errorf("unknown code page: exit %d, want 1", c)
+	}
+}
+
+func TestPrinterStatusCommand(t *testing.T) {
+	sp := &printersim.Printer{}
+	sp.SetPaper(printersim.PaperOut)
+	addr := simAddr(t, sp)
+	c, out, e := exec(t, "", "printer-status", "--printer", addr, "--json")
+	if c != 0 || !strings.Contains(out, `"paper":"out"`) || !strings.Contains(out, `"ready":false`) || !strings.Contains(out, "paper is out") {
+		t.Fatalf("paper out: %d %s %s", c, out, e)
+	}
+	sp.SetPaper(printersim.PaperOK)
+	if c, out, _ = exec(t, "", "printer-status", "--printer", addr); c != 0 || !strings.Contains(out, ": ready (paper ok, cover closed, online true") {
+		t.Fatalf("ready: %d %s", c, out)
+	}
+	if c, _, e = exec(t, "", "printer-status", "--printer", "file:"+t.TempDir()+"/x.bin?status=0"); c != 1 || !strings.Contains(e, "not available") {
+		t.Fatalf("status=0: %d %s", c, e)
 	}
 }

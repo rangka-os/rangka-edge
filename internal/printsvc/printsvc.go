@@ -165,8 +165,16 @@ type Service struct {
 	mu   sync.Mutex
 	wake chan struct{}
 
+	// StatusEvery is how often printers that speak real-time status (DLE EOT) are asked for it, so the heartbeat shows
+	// paper out or an open cover before the next receipt fails; 0 is DefaultStatusEvery, negative never asks.
+	StatusEvery time.Duration
+
 	healthMu sync.Mutex
-	health   map[string]PrinterHealth // printer name -> last outcome
+	health   map[string]outcome // printer name -> last print outcome
+	probes   map[string]probe   // printer name -> last status poll
+
+	locksMu sync.Mutex
+	locks   map[string]*sync.Mutex // printer address -> held while a job or a status poll talks to it
 }
 
 // New prepares the spool directories.
@@ -272,6 +280,7 @@ func (s *Service) poke() {
 // Run prints spooled jobs until ctx ends; jobs left from before a restart are printed first, oldest first. It looks
 // again when a job comes in and every second (a retry that is due).
 func (s *Service) Run(ctx context.Context) {
+	go s.statusLoop(ctx)
 	for {
 		for s.next(ctx) {
 		}
@@ -379,6 +388,10 @@ func (s *Service) print(ctx context.Context, j Job) error {
 	if err != nil {
 		return err
 	}
+	// one conversation with a printer at a time: a status poll in progress holds the job for at most its timeouts
+	l := s.addrLock(addr)
+	l.Lock()
+	defer l.Unlock()
 	ctx, cancel := context.WithTimeout(ctx, 20*time.Second)
 	defer cancel()
 	return p.Print(ctx, out)
@@ -547,50 +560,6 @@ func (s *Service) Mux(version, device string) *http.ServeMux {
 		reply(w, 200, map[string]any{"job_id": j.JobID, "state": j.State, "attempts": j.Attempts, "error": j.Error})
 	})
 	return mux
-}
-
-// PrinterHealth is a printer's last outcome on this Edge, for the heartbeat (contract 0058 §11).
-type PrinterHealth struct {
-	Name   string `json:"name"`
-	Status string `json:"status"` // ok | error | unknown (configured, nothing printed yet)
-	Error  string `json:"error"`
-}
-
-func (s *Service) noteOutcome(j Job, err error) {
-	name, _, perr := s.Config.PrinterFor(j.Layout, j.Printer)
-	if perr != nil {
-		return
-	}
-	h := PrinterHealth{Name: name, Status: "ok"}
-	if err != nil {
-		h.Status, h.Error = "error", err.Error()
-	}
-	s.healthMu.Lock()
-	defer s.healthMu.Unlock()
-	if s.health == nil {
-		s.health = map[string]PrinterHealth{}
-	}
-	s.health[name] = h
-}
-
-// Health lists every configured printer with its last outcome, sorted by name.
-func (s *Service) Health() []PrinterHealth {
-	s.healthMu.Lock()
-	defer s.healthMu.Unlock()
-	names := make([]string, 0, len(s.Config.Printers))
-	for n := range s.Config.Printers {
-		names = append(names, n)
-	}
-	sort.Strings(names)
-	out := make([]PrinterHealth, 0, len(names))
-	for _, n := range names {
-		h, ok := s.health[n]
-		if !ok {
-			h = PrinterHealth{Name: n, Status: "unknown"}
-		}
-		out = append(out, h)
-	}
-	return out
 }
 
 // Gate is gate for other endpoints served next to the print endpoint (same origins and token).

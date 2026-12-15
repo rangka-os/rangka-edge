@@ -3,12 +3,16 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"net"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/rangka-os/rangka-edge/internal/edgesync"
 	"github.com/rangka-os/rangka-edge/internal/edgesync/kernelstub"
+	"github.com/rangka-os/rangka-edge/internal/printersim"
+	"github.com/rangka-os/rangka-edge/internal/printsvc"
 	"github.com/rangka-os/rangka-edge/internal/refdata"
 )
 
@@ -72,4 +76,48 @@ func TestHeartbeatReportsQueuePullAndPrinters(t *testing.T) {
 	if got.Printers == nil || got.Printers[0].Status != "error" || got.Version == "" || got.Platform == "" {
 		t.Fatalf("kernel got %s", b)
 	}
+}
+
+// rangka-edge#12: a network printer out of paper is in the heartbeat as the kernel reads it today (status error and
+// the reason) plus the real-time fields; a printer without a back channel keeps exactly the old three keys.
+func TestHeartbeatPrinterPaperOut(t *testing.T) {
+	kasir, dapur := &printersim.Printer{}, &printersim.Printer{}
+	kasir.SetPaper(printersim.PaperOut)
+	dapur.SetSilent(true)
+	svc, err := printsvc.New(t.TempDir(), printsvc.Config{Printers: map[string]string{
+		"kasir": simAddr(t, kasir), "dapur": simAddr(t, dapur)}}, strings.Repeat("t", 32))
+	if err != nil {
+		t.Fatal(err)
+	}
+	svc.PollStatus(context.Background())
+	b, _ := json.Marshal(printerStatuses(svc))
+	var got []map[string]any
+	_ = json.Unmarshal(b, &got)
+	if len(got) != 2 || len(got[0]) != 3 || got[0]["name"] != "dapur" || got[0]["status"] != "unknown" || got[0]["error"] != "" {
+		t.Fatalf("silent printer: %s", b)
+	}
+	k := got[1]
+	if k["status"] != "error" || !strings.Contains(k["error"].(string), "paper is out") || k["paper"] != "out" ||
+		k["cover"] != "closed" || k["online"] != false || k["checked_at"] == nil {
+		t.Fatalf("paper out: %s", b)
+	}
+}
+
+func simAddr(t *testing.T, sp *printersim.Printer) string {
+	t.Helper()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { ln.Close() })
+	go func() {
+		for {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			go func() { defer c.Close(); _, _ = sp.Serve(c, 5*time.Second) }()
+		}
+	}()
+	return "tcp://" + ln.Addr().String()
 }

@@ -12,6 +12,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/rangka-os/rangka-edge/internal/printersim"
 )
 
 func TestServeUsage(t *testing.T) {
@@ -41,15 +43,18 @@ func TestServePrints(t *testing.T) {
 	}
 	defer pl.Close()
 	jobs := make(chan []byte, 4)
+	sp := &printersim.Printer{} // answers the status poll and the check before each job (rangka-edge#12)
 	go func() {
 		for {
 			conn, err := pl.Accept()
 			if err != nil {
 				return
 			}
-			b, _ := io.ReadAll(conn)
+			b, _ := sp.Serve(conn, 5*time.Second)
 			conn.Close()
-			jobs <- b
+			if len(bytes.Trim(b, "\x00")) > 0 { // a status poll is no job
+				jobs <- b
+			}
 		}
 	}()
 	free, _ := net.Listen("tcp", "127.0.0.1:0")

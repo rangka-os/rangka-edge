@@ -49,7 +49,11 @@ Usage:
   rangka-edge print-test [--printer tcp://host:9100|file:/path] [--cols 48|32] [--logo <png>] [--code-page pc858]
                     [--qr <payload>] [--preview]
                                     print a test page: logo, code page and the same QRIS as a native QR and an image
-  rangka-edge printer-sim [--listen 127.0.0.1:9100] [--out <dir>] [--once]   network printer simulator
+  rangka-edge printer-sim [--listen 127.0.0.1:9100] [--out <dir>] [--once] [--paper ok|near_end|out] [--cover-open]
+                    [--error] [--silent]
+                                    network printer simulator; answers DLE EOT status (stdin: paper out, cover open ...)
+  rangka-edge printer-status [--printer tcp://host:9100|file:/dev/...] [--json]
+                                    ask a printer for its real-time status (paper, cover, errors)
   rangka-edge serve [--listen 127.0.0.1:9180] [--printer name=tcp://host:9100 ...] [--route receipt|kitchen=name ...]
                     [--origin https://<site> ...] [--cols 48|32] [--device name=scanner|scale:<address> ...]
                     [--update-url <url>]
@@ -93,7 +97,7 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	case "help", "-h", "--help":
 		fmt.Fprint(stdout, usageText)
 		return 0
-	case "register", "enqueue", "status", "flush", "run", "pull", "dev-kernel", "print", "print-test", "printer-sim", "serve",
+	case "register", "enqueue", "status", "flush", "run", "pull", "dev-kernel", "print", "print-test", "printer-sim", "printer-status", "serve",
 		"devices", "device-sim", "update":
 	default:
 		fmt.Fprintf(stderr, "unknown command %q\n\n%s", cmd, usageText)
@@ -126,6 +130,8 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		do = c.printTest()
 	case "printer-sim":
 		do = c.printerSim()
+	case "printer-status":
+		do = c.printerStatus()
 	case "serve":
 		do = c.withUpdate(c.serve())
 	case "devices":

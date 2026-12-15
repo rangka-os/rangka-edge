@@ -192,10 +192,17 @@ type HeartbeatQueue struct {
 	OldestPendingAt *time.Time `json:"oldest_pending_at"`
 }
 
+// PrinterStatus is a printer's state. Status and error carry every problem the kernel shows (paper out is status
+// error, error "printer paper is out"); the real-time fields below (rangka-edge#12) are sent only when the printer
+// answered DLE EOT, and a kernel that does not read them yet ignores them.
 type PrinterStatus struct {
-	Name   string `json:"name"`
-	Status string `json:"status"` // ok | error | unknown
-	Error  string `json:"error"`
+	Name      string     `json:"name"`
+	Status    string     `json:"status"` // ok | error | unknown
+	Error     string     `json:"error"`
+	Paper     string     `json:"paper,omitempty"` // ok | near_end | out
+	Cover     string     `json:"cover,omitempty"` // closed | open
+	Online    *bool      `json:"online,omitempty"`
+	CheckedAt *time.Time `json:"checked_at,omitempty"`
 }
 
 // HeartbeatResponse is the kernel's answer.

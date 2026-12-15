@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -15,8 +16,10 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/rangka-os/rangka-edge/internal/devices/sim"
 	"github.com/rangka-os/rangka-edge/internal/escpos"
 	"github.com/rangka-os/rangka-edge/internal/printdoc"
+	"github.com/rangka-os/rangka-edge/internal/printersim"
 	"github.com/rangka-os/rangka-edge/internal/printsvc"
 	"github.com/rangka-os/rangka-edge/internal/queue"
 	"github.com/rangka-os/rangka-edge/internal/transport"
@@ -203,12 +206,25 @@ func readArg(arg string, stdin io.Reader) ([]byte, error) {
 }
 
 // printerSim listens like a network printer (raw TCP 9100) and shows each job as the paper would read. For demos and
-// tests without hardware; --out keeps every job's bytes (.bin) and text (.txt).
+// tests without hardware; --out keeps every job's bytes (.bin) and text (.txt). It answers real-time status queries
+// (DLE EOT) with the state of --paper, --cover-open, --error and --silent, which lines on stdin change while it runs:
+// "paper ok|near_end|out", "cover open|closed", "error on|off", "silent on|off".
 func (c *cli) printerSim() func([]string) int {
 	addr := c.fs.String("listen", "127.0.0.1:9100", "listen address")
 	outDir := c.fs.String("out", "", "directory to keep each job (.bin and .txt)")
 	once := c.fs.Bool("once", false, "exit after the first job")
+	paper := c.fs.String("paper", "ok", "paper sensor: ok, near_end or out")
+	cover := c.fs.Bool("cover-open", false, "report the cover open")
+	perr := c.fs.Bool("error", false, "report an error")
+	silent := c.fs.Bool("silent", false, "never answer status queries (a printer without a back channel)")
 	return func([]string) int {
+		sp := &printersim.Printer{}
+		if !simSet(sp, "paper", *paper) {
+			return c.usage("--paper: ok, near_end or out")
+		}
+		sp.SetCoverOpen(*cover)
+		sp.SetError(*perr)
+		sp.SetSilent(*silent)
 		ln, err := net.Listen("tcp", *addr)
 		if err != nil {
 			return c.fail("%v", err)
@@ -222,6 +238,14 @@ func (c *cli) printerSim() func([]string) int {
 		defer stop()
 		go func() { <-ctx.Done(); ln.Close() }()
 		fmt.Fprintf(c.stdout, "printer simulator on tcp://%s\n", ln.Addr())
+		if !*once {
+			go sim.ReadLines(c.stdin, func(l string) {
+				k, v, _ := strings.Cut(l, " ")
+				if l != "" && !simSet(sp, k, strings.TrimSpace(v)) {
+					fmt.Fprintln(c.stderr, "want: paper ok|near_end|out, cover open|closed, error on|off, silent on|off")
+				}
+			})
+		}
 		var mu sync.Mutex
 		n := 0
 		for {
@@ -232,11 +256,13 @@ func (c *cli) printerSim() func([]string) int {
 				}
 				return c.fail("%v", err)
 			}
-			_ = conn.SetReadDeadline(time.Now().Add(30 * time.Second))
-			b, err := io.ReadAll(conn)
+			b, err := sp.Serve(conn, 30*time.Second)
 			conn.Close()
-			if err != nil && len(b) == 0 {
-				fmt.Fprintf(c.stderr, "job read failed: %v\n", err)
+			if len(bytes.Trim(b, "\x00")) == 0 {
+				// a status poll, or a job refused after its status query (paper out): nothing reached the paper
+				if err != nil && !errors.Is(err, os.ErrDeadlineExceeded) {
+					fmt.Fprintf(c.stderr, "job read failed: %v\n", err)
+				}
 				continue
 			}
 			mu.Lock()
@@ -257,4 +283,80 @@ func (c *cli) printerSim() func([]string) int {
 			}
 		}
 	}
+}
+
+// simSet applies one state line of printer-sim.
+func simSet(sp *printersim.Printer, key, val string) bool {
+	switch key + " " + val {
+	case "paper ok", "paper near_end", "paper out":
+		sp.SetPaper(val)
+	case "cover open", "cover closed":
+		sp.SetCoverOpen(val == "open")
+	case "error on", "error off":
+		sp.SetError(val == "on")
+	case "silent on", "silent off":
+		sp.SetSilent(val == "on")
+	default:
+		return false
+	}
+	return true
+}
+
+// printerStatus is `rangka-edge printer-status --printer <address>`: asks the printer for its real-time status (DLE
+// EOT), to check a printer while setting it up.
+func (c *cli) printerStatus() func([]string) int {
+	printer := c.fs.String("printer", os.Getenv("RANGKA_EDGE_PRINTER"), "printer address: tcp://host[:9100] or file:/dev/...")
+	asJSON := c.fs.Bool("json", false, "print JSON")
+	return func(args []string) int {
+		if len(args) != 0 {
+			return c.usage("printer-status takes no arguments")
+		}
+		if *printer == "" {
+			return c.usage("--printer is required (or set RANGKA_EDGE_PRINTER)")
+		}
+		p, err := transport.OpenPrinter(*printer)
+		if err != nil {
+			return c.usage("%v", err)
+		}
+		sr, ok := p.(transport.StatusReader)
+		if !ok {
+			return c.fail("%s: %v", p, transport.ErrStatusUnsupported)
+		}
+		ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+		defer stop()
+		ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
+		defer cancel()
+		st, err := sr.Status(ctx)
+		if err != nil {
+			if errors.Is(err, transport.ErrNoAnswer) {
+				fmt.Fprintf(c.stdout, "%s: status unknown (the printer does not answer DLE EOT; it still gets its jobs)\n", p)
+				return 0
+			}
+			return c.fail("%v", err)
+		}
+		problem := ""
+		if e := st.Problem(); e != nil {
+			problem = e.Error()
+		}
+		if *asJSON {
+			b, _ := json.Marshal(map[string]any{"printer": p.String(), "ready": problem == "", "problem": problem, "paper": st.Paper(),
+				"cover": st.Cover(), "online": !st.Offline, "answered": st.Answered, "bytes": fmt.Sprintf("% x", st.Bytes[:st.Answered])})
+			fmt.Fprintln(c.stdout, string(b))
+			return 0
+		}
+		state := "ready"
+		if problem != "" {
+			state = problem
+		}
+		fmt.Fprintf(c.stdout, "%s: %s (paper %s, cover %s, online %t; answered %d of 4 queries)\n", p, state,
+			orUnknown(st.Paper()), orUnknown(st.Cover()), !st.Offline, st.Answered)
+		return 0
+	}
+}
+
+func orUnknown(s string) string {
+	if s == "" {
+		return "unknown"
+	}
+	return s
 }

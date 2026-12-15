@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/rangka-os/rangka-edge/internal/edgesync"
+	"github.com/rangka-os/rangka-edge/internal/printsvc"
 	"github.com/rangka-os/rangka-edge/internal/queue"
 	"github.com/rangka-os/rangka-edge/internal/refdata"
 	"github.com/rangka-os/rangka-edge/internal/runner"
@@ -58,4 +59,14 @@ func heartbeatLoop(ctx context.Context, c *edgesync.Client, build func() edgesyn
 		case <-t.C:
 		}
 	}
+}
+
+// printerStatuses is the heartbeat's printers list (at most 8 reach the kernel, contract 0058 §11).
+func printerStatuses(svc *printsvc.Service) []edgesync.PrinterStatus {
+	out := []edgesync.PrinterStatus{}
+	for _, h := range svc.Health() {
+		out = append(out, edgesync.PrinterStatus{Name: h.Name, Status: h.Status, Error: h.Error, Paper: h.Paper, Cover: h.Cover,
+			Online: h.Online, CheckedAt: h.CheckedAt})
+	}
+	return out
 }

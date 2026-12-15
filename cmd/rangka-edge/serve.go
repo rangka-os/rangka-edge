@@ -122,16 +122,10 @@ func (c *cli) serve() func([]string) int {
 			if err != nil {
 				return c.fail("%v", err)
 			}
-			// the heartbeat carries the printers' and devices' last outcome, so head office sees a printer out of paper
-			// or a scale unplugged
+			// the heartbeat carries the printers' state (the last print, or a newer DLE EOT status poll) and the devices',
+			// so head office sees a printer out of paper or a scale unplugged
 			go heartbeatLoop(ctx, &edgesync.Client{BaseURL: d.Kernel, Token: d.Token}, func() edgesync.Heartbeat {
-				hb := beat(q, rn, pulled, func() []edgesync.PrinterStatus {
-					out := []edgesync.PrinterStatus{}
-					for _, h := range svc.Health() {
-						out = append(out, edgesync.PrinterStatus{Name: h.Name, Status: h.Status, Error: h.Error})
-					}
-					return out
-				})
+				hb := beat(q, rn, pulled, func() []edgesync.PrinterStatus { return printerStatuses(svc) })
 				hb.Devices = deviceStatuses(devs)
 				hb.Update = updateHeartbeat(dir)
 				return hb
