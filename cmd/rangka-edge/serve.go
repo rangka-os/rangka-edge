@@ -93,7 +93,7 @@ func (c *cli) serve() func([]string) int {
 		svc.Logf = logf
 		devs.Logf = logf
 
-		ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+		ctx, stop := signal.NotifyContext(stopCtx, syscall.SIGINT, syscall.SIGTERM)
 		defer stop()
 		// a self-update stops serve through cancel and main starts the new binary
 		ctx, cancel := context.WithCancel(ctx)

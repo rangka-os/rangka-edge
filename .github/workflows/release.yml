@@ -50,7 +50,7 @@ jobs:
           LDF="-s -w -X main.Version=$VERSION -X github.com/rangka-os/rangka-edge/internal/update.releaseKeys=$PUB"
           LDF="$LDF -X github.com/rangka-os/rangka-edge/internal/update.DefaultManifestURL=$URL"
           mkdir -p dist
-          for p in linux/amd64 linux/arm64 linux/arm windows/amd64 darwin/amd64 darwin/arm64; do
+          for p in linux/amd64 linux/arm64 linux/arm windows/amd64 windows/arm64 darwin/amd64 darwin/arm64; do
             os="${p%/*}"; arch="${p#*/}"; ext=""
             [ "$os" = windows ] && ext=.exe
             CGO_ENABLED=0 GOOS="$os" GOARCH="$arch" go build -trimpath -ldflags "$LDF" -o "dist/rangka-edge-$os-$arch$ext" ./cmd/rangka-edge

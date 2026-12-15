@@ -65,6 +65,9 @@ Usage:
                                     scale or scanner simulator on TCP (stdin: a weight in kg, or a code)
   rangka-edge update [status|check|apply|rollback] [--manifest <url|file>] [--json]
                                     signed self-update: show the state, look for a release, install it, or go back
+  rangka-edge service install|uninstall|start|stop|status [--name rangka-edge] [--no-start] [-- <serve flags>]
+                                    Windows: run serve as a service that starts with the PC and restarts on failure
+                                    (run as Administrator; the data directory is passed to the service as --dir)
   rangka-edge version
 
 Every command except version, help and device-sim takes --dir <path>
@@ -72,6 +75,10 @@ Every command except version, help and device-sim takes --dir <path>
 `
 
 func main() {
+	// started by the Windows service manager: serve until it says stop (a self-update restarts through it)
+	if code, ok := runAsService(os.Args[1:]); ok {
+		os.Exit(code)
+	}
 	code := run(os.Args[1:], os.Stdin, os.Stdout, os.Stderr)
 	// self-update: a new version was installed, or a failed one rolled back; start the binary in place again
 	if exe := takeRestart(); exe != "" {
@@ -98,7 +105,7 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		fmt.Fprint(stdout, usageText)
 		return 0
 	case "register", "enqueue", "status", "flush", "run", "pull", "dev-kernel", "print", "print-test", "printer-sim", "printer-status", "serve",
-		"devices", "device-sim", "update":
+		"devices", "device-sim", "update", "service":
 	default:
 		fmt.Fprintf(stderr, "unknown command %q\n\n%s", cmd, usageText)
 		return 2
@@ -140,6 +147,8 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		do = c.deviceSim()
 	case "update":
 		do = c.updateCmd()
+	case "service":
+		do = c.serviceCmd()
 	}
 	if err := fs.Parse(rest); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
@@ -434,7 +443,7 @@ func (c *cli) run() func([]string) int {
 			return c.fail("%v", err)
 		}
 		defer q.Close()
-		ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+		ctx, stop := signal.NotifyContext(stopCtx, syscall.SIGINT, syscall.SIGTERM)
 		defer stop()
 		ctx, cancel := context.WithCancel(ctx)
 		defer cancel()
