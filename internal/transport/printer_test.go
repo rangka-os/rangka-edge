@@ -29,7 +29,8 @@ func TestTCPPrinterSendsWholeJob(t *testing.T) {
 		c.Close()
 		got <- b
 	}()
-	p, err := OpenPrinter("tcp://" + ln.Addr().String())
+	// ?status=0: exactly the bytes of a job as before status queries (TestTCPStatus covers a printer that is asked)
+	p, err := OpenPrinter("tcp://" + ln.Addr().String() + "?status=0")
 	if err != nil {
 		t.Fatal(err)
 	}

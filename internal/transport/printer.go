@@ -26,7 +26,9 @@ type Printer interface {
 
 // OpenPrinter parses a printer address:
 //   - tcp://host[:port]  a network printer's raw port (default 9100, the port Epson, Xprinter and most LAN printers
-//     listen on);
+//     listen on). Before a job the printer is asked for its real-time status (DLE EOT): paper out, cover open or an
+//     error fails the job before any byte of it goes out; a printer that does not answer gets the job anyway.
+//     ?status=0 never asks (a printer that is not ESC/POS);
 //   - file:/dev/usb/lp0, file:///dev/cu.usbserial-1  a USB or serial printer the OS exposes as a device file, or any
 //     file (tests, archiving the bytes). On a character device the printer must answer a status query before and
 //     after the job; ?status=0 (or false, off, no) turns that off for a printer that never answers. A path with a
@@ -45,7 +47,7 @@ func OpenPrinter(addr string) (Printer, error) {
 		if _, _, err := net.SplitHostPort(host); err != nil {
 			host = net.JoinHostPort(host, "9100")
 		}
-		return &tcpPrinter{addr: host, timeout: 10 * time.Second}, nil
+		return &tcpPrinter{addr: host, timeout: 10 * time.Second, status: !off(u.Query().Get("status")), statusTimeout: time.Second}, nil
 	case "file":
 		p := u.Path
 		if p == "" {
@@ -60,8 +62,10 @@ func OpenPrinter(addr string) (Printer, error) {
 }
 
 type tcpPrinter struct {
-	addr    string
-	timeout time.Duration
+	addr          string
+	timeout       time.Duration
+	status        bool          // ask DLE EOT before each job and on Status
+	statusTimeout time.Duration // how long the printer has to answer one status query
 }
 
 func (p *tcpPrinter) String() string { return "tcp://" + p.addr }
@@ -81,7 +85,21 @@ func (p *tcpPrinter) Print(ctx context.Context, job []byte) error {
 		deadline = dl
 	}
 	_ = conn.SetWriteDeadline(deadline)
-	job = append(append([]byte(nil), Wake...), job...)
+	if p.status && !isSilent(p.addr, time.Now()) {
+		if _, err := conn.Write(Wake); err != nil {
+			return fmt.Errorf("printer %s: %w", p.addr, err)
+		}
+		st, err := QueryStatus(ctx, conn, p.statusTimeout)
+		switch {
+		case err != nil:
+			// no back channel: print as before, and do not ask again for a while
+			markSilent(p.addr, time.Now())
+		case st.Problem() != nil:
+			return fmt.Errorf("printer %s: %w", p.addr, st.Problem())
+		}
+	} else {
+		job = append(append([]byte(nil), Wake...), job...)
+	}
 	for len(job) > 0 {
 		n, err := conn.Write(job)
 		if err != nil {
@@ -95,6 +113,26 @@ func (p *tcpPrinter) Print(ctx context.Context, job []byte) error {
 		}
 	}
 	return nil
+}
+
+// Status asks the printer for its real-time status on a connection of its own (no job, no wake preamble). A printer
+// that cannot be reached fails with the dial error; one that does not answer with ErrNoAnswer.
+func (p *tcpPrinter) Status(ctx context.Context) (Status, error) {
+	if !p.status {
+		return Status{}, ErrStatusUnsupported
+	}
+	d := net.Dialer{Timeout: min(p.timeout, 3*time.Second)}
+	conn, err := d.DialContext(ctx, "tcp", p.addr)
+	if err != nil {
+		return Status{}, fmt.Errorf("printer %s unreachable: %w", p.addr, err)
+	}
+	defer conn.Close()
+	_ = conn.SetWriteDeadline(time.Now().Add(p.statusTimeout * 4))
+	st, err := QueryStatus(ctx, conn, p.statusTimeout)
+	if err == nil {
+		clearSilent(p.addr)
+	}
+	return st, err
 }
 
 type filePrinter struct {
@@ -152,6 +190,37 @@ func (p *filePrinter) printChecked(ctx context.Context, job []byte) error {
 		return fmt.Errorf("printer %s: %w", p.path, err)
 	}
 	return nil
+}
+
+// Status asks a serial or Bluetooth printer (a character device, ?status not off) for its real-time status; a plain
+// file has none.
+func (p *filePrinter) Status(ctx context.Context) (Status, error) {
+	if !p.status {
+		return Status{}, ErrStatusUnsupported
+	}
+	fi, err := os.Stat(p.path)
+	if err != nil {
+		// a plain file not written yet, or a device that is gone: the next job decides
+		return Status{}, fmt.Errorf("printer %s: %w (%v)", p.path, ErrNoAnswer, err)
+	}
+	if fi.Mode()&os.ModeCharDevice == 0 {
+		return Status{}, ErrStatusUnsupported
+	}
+	f, err := os.OpenFile(p.path, os.O_RDWR, 0)
+	if err != nil {
+		return Status{}, fmt.Errorf("printer %s: %w", p.path, err)
+	}
+	defer f.Close()
+	if rc, err := f.SyscallConn(); err == nil {
+		var terr error
+		if cerr := rc.Control(func(fd uintptr) { terr = rawTTY(fd) }); cerr == nil && terr != nil {
+			return Status{}, fmt.Errorf("printer %s: raw mode: %w", p.path, terr)
+		}
+	}
+	if _, err := f.Write(Wake); err != nil {
+		return Status{}, fmt.Errorf("printer %s: %w", p.path, err)
+	}
+	return QueryStatus(ctx, f, p.timeout)
 }
 
 // PrintChecked sends a job over a two-way printer link: Ready first, the job, then one more status query. A printer
